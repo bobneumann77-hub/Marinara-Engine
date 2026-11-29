@@ -37,6 +37,9 @@ export interface CapabilityLorebookContributionEntry {
 export interface CapabilityLorebookProviderRequest {
   chatId?: string;
   chatMeta?: Record<string, unknown>;
+  mode?: string;
+  regenerateMessageId?: string | null;
+  currentLocation?: { locationId: string; path: string; lorebookEntryIds: string[] } | null;
   characterIds: string[];
   personaId?: string | null;
   activeLorebookIds: string[];
@@ -70,7 +73,10 @@ export type CapabilityLorebookProviderFn = (
 export interface CapabilityServerPackageApi {
   runtime: CapabilityRuntimeHost;
   /** Requires `prompt-context` and an active `registerLorebookClaims` claim for this chat. */
-  registerLorebookProvider?(handler: CapabilityLorebookProviderFn): void | (() => void);
+  registerLorebookProvider?(
+    handler: CapabilityLorebookProviderFn,
+    options?: { timeoutMs?: number },
+  ): void | (() => void);
 }
 
 export type CapabilityRuntimeLogArgument = unknown;

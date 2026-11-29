@@ -240,11 +240,15 @@ try {
     content: string,
     overrides: Partial<CapabilityLorebookContributionEntry> = {},
   ): CapabilityLorebookContributionEntry => ({ lorebookId: managed.id, content, ...overrides });
-  const run = (wrapFormat: "xml" | "markdown" | "none" = "xml", userExcludedLorebookIds = meta.excludedLorebookIds) => {
+  const run = (
+    wrapFormat: "xml" | "markdown" | "none" = "xml",
+    userExcludedLorebookIds = meta.excludedLorebookIds,
+    options: Partial<NonNullable<Parameters<typeof processLorebooks>[3]>> = {},
+  ) => {
     const scope = resolveLorebookScopeExclusions(
       "roleplay",
       { ...meta, excludedLorebookIds: userExcludedLorebookIds },
-      { chatId },
+      { chatId, regenerateMessageId: "msg-7", currentLocation: location },
     );
     return processLorebooks(db, [{ role: "user", content: "court" }], null, {
       chatId,
@@ -253,6 +257,7 @@ try {
       ...scope,
       wrapFormat,
       resolveContent: (content) => content.replaceAll("{{user}}", "Mari").replaceAll("{{empty}}", ""),
+      ...options,
     });
   };
 
@@ -293,10 +298,35 @@ try {
   assert.equal(placed.activatedEntries.find(({ id }) => id === court.id)?.score, 0.9);
   assert.equal(placed.imageEntries?.[0]?.id, court.id, "provider entries retain stored images");
   assert.equal(placed.imageEntries?.[0]?.content, "heading Mari");
-  assert.equal(
+  assert.deepEqual(
     placed.updatedEntryStateOverrides?.[court.id],
-    undefined,
-    "provider entries don't consume native ephemeral state",
+    { ephemeral: 2 },
+    "stored provider entries consume per-chat ephemeral state",
+  );
+  assert.equal(seenProviderRequests.at(-1)?.mode, "roleplay");
+  assert.equal(seenProviderRequests.at(-1)?.regenerateMessageId, "msg-7");
+  assert.deepEqual(seenProviderRequests.at(-1)?.currentLocation, location);
+  const authoritativeScope = resolveLorebookScopeExclusions(
+    "roleplay",
+    { mode: "game", chatMode: "conversation" },
+    { chatId },
+  );
+  assert.equal(authoritativeScope.capabilityProvider?.mode, "roleplay");
+  const authoritative = await run("xml", [], authoritativeScope);
+  assert.match(authoritative.worldInfoBefore, /first Mari/, "DB mode wins over stale metadata when collecting claims");
+  await collectCapabilityLorebookContributions({
+    chatId,
+    mode: "roleplay",
+    chatMeta: { mode: "game", chatMode: "conversation" },
+    characterIds: [],
+    activeLorebookIds: [],
+    excludedLorebookIds: [],
+    scanMessages: [],
+  });
+  assert.equal(
+    seenProviderRequests.at(-1)?.mode,
+    "roleplay",
+    "explicit mode wins over both conflicting metadata fields",
   );
   assert.equal(
     placed.updatedEntryTimingStates?.[court.id],
@@ -453,6 +483,112 @@ try {
   assert.match((await run()).worldInfoBefore, /Moonlit Hall lore\. Mari/);
   entries = [inline("{{empty}}", { groupTag: "gone" })];
   assert.doesNotMatch((await run()).worldInfoBefore, /gone/);
+
+  // Scope gates apply to inline and stored contributions, including books claimed by the provider.
+  entries = [inline("scoped inline"), { lorebookId: managed.id, entryId: court.id }];
+  for (const [scope, allowed] of [
+    [{ mode: "all", chatIds: [] }, true],
+    [{ mode: "specific", chatIds: [chatId] }, true],
+    [{ mode: "specific", chatIds: ["another-chat"] }, false],
+    [{ mode: "disabled", chatIds: [] }, false],
+  ] as const) {
+    await lorebooks.update(managed.id, { scope: { mode: scope.mode, chatIds: [...scope.chatIds] } });
+    const scopedScan = await run();
+    assert.equal(scopedScan.activatedEntryIds.includes(court.id), allowed);
+    assert.equal(scopedScan.worldInfoBefore.includes("scoped inline"), allowed);
+  }
+  await lorebooks.update(managed.id, { scope: { mode: "all", chatIds: [] } });
+
+  // Native and provider entries validate the same active swipe, even across chats.
+  const { createChatsStorage } = await import("../../../packages/server/src/services/storage/chats.storage.js");
+  const chatsForAnchors = createChatsStorage(db);
+  const anchorChat = await chatsForAnchors.create({ name: "Anchors", mode: "roleplay", characterIds: [] });
+  assert(anchorChat);
+  const anchor = await chatsForAnchors.createMessage({
+    chatId: anchorChat.id,
+    role: "assistant",
+    content: "Original",
+    characterId: null,
+  });
+  assert(anchor);
+  await chatsForAnchors.addSwipe(anchor.id, "Replacement");
+  const anchoredProvider = await lorebooks.createEntry({
+    lorebookId: managed.id,
+    name: "Anchored provider",
+    content: "Anchored provider lore",
+    sourceMessageRefs: [{ id: anchor.id, swipeIndex: 0 }],
+  });
+  const anchoredNative = await lorebooks.createEntry({
+    lorebookId: plain.id,
+    name: "Anchored native",
+    content: "Anchored native lore",
+    constant: true,
+    sourceMessageRefs: [{ id: anchor.id, swipeIndex: 0 }],
+  });
+  assert(anchoredProvider && anchoredNative);
+  entries = [{ lorebookId: managed.id, entryId: anchoredProvider.id }];
+  for (const [swipeIndex, allowed] of [
+    [0, true],
+    [1, false],
+    [0, true],
+  ] as const) {
+    await chatsForAnchors.setActiveSwipe(anchor.id, swipeIndex);
+    const anchoredScan = await run();
+    for (const id of [anchoredProvider.id, anchoredNative.id])
+      assert.equal(anchoredScan.activatedEntryIds.includes(id), allowed, `active swipe ${swipeIndex}`);
+  }
+  await lorebooks.updateEntry(anchoredProvider.id, {
+    sourceAgentId: "placement",
+    sourceMessageRefs: [{ id: "missing-anchor", swipeIndex: null }],
+  });
+  assert.equal((await run()).activatedEntryIds.includes(anchoredProvider.id), false, "missing source fails closed");
+  await lorebooks.removeEntry(anchoredProvider.id);
+  await lorebooks.removeEntry(anchoredNative.id);
+
+  // Empty text keeps stored images; a truly empty contribution rolls back its macro effects.
+  await lorebooks.updateEntry(court.id, { content: "" });
+  entries = [{ lorebookId: managed.id, entryId: court.id }];
+  assert.ok((await run()).activatedEntryIds.includes(court.id), "blank stored text retains images");
+  let commits = 0;
+  let rollbacks = 0;
+  const resolveEmpty = () => ({
+    content: "",
+    commit: () => {
+      commits++;
+    },
+    rollback: () => {
+      rollbacks++;
+    },
+  });
+  const imageOnly = await run("xml", [], { resolveContent: resolveEmpty, onlyLorebookIds: [managed.id] });
+  assert.ok(imageOnly.activatedEntryIds.includes(court.id));
+  assert.equal(imageOnly.imageEntries?.[0]?.content, "");
+  assert.equal(commits, 1);
+  const courtImages = imageOnly.imageEntries![0]!.images;
+  await lorebooks.updateEntry(court.id, { images: [] });
+  const empty = await run("xml", [], { resolveContent: resolveEmpty, onlyLorebookIds: [managed.id] });
+  assert.equal(empty.activatedEntryIds.includes(court.id), false);
+  assert.equal(empty.updatedEntryStateOverrides?.[court.id], undefined, "dropped entries do not consume a count");
+  assert.equal(rollbacks, 1);
+  await lorebooks.updateEntry(court.id, { content: "Unseelie Court lore.", images: courtImages });
+
+  entries = [{ lorebookId: managed.id, entryId: court.id }, inline("no countdown")];
+  const entryStateOverrides = { [court.id]: { ephemeral: 1 } };
+  const liveEphemeral = await run("xml", [], { entryStateOverrides });
+  assert.deepEqual(liveEphemeral.updatedEntryStateOverrides?.[court.id], { ephemeral: 0, enabled: false });
+  assert.equal(liveEphemeral.activatedEntries.find(({ id }) => id === court.id)?.providerEntry?.ephemeral, 1);
+  assert.deepEqual(
+    Object.keys(liveEphemeral.updatedEntryStateOverrides!),
+    [court.id],
+    "inline entries have no countdown",
+  );
+  const previewEphemeral = await run("xml", [], { entryStateOverrides, previewOnly: true });
+  assert.equal(previewEphemeral.updatedEntryStateOverrides, undefined);
+  assert.equal(previewEphemeral.activatedEntries.find(({ id }) => id === court.id)?.providerEntry?.ephemeral, 1);
+  assert.deepEqual(entryStateOverrides, { [court.id]: { ephemeral: 1 } }, "input overrides stay untouched");
+  assert.equal((await lorebooks.getEntry(court.id))?.ephemeral, 3, "global default stays untouched");
+  const nullEphemeral = await run("xml", [], { entryStateOverrides: { [court.id]: { ephemeral: null } } });
+  assert.equal(nullEphemeral.updatedEntryStateOverrides?.[court.id]?.ephemeral, null, "null disables countdown");
 
   const disabledBook = await create("disabled provider book");
   await lorebooks.update(disabledBook.id, { enabled: false });
@@ -620,7 +756,6 @@ try {
   const { getCapabilityService } =
     await import("../../../packages/server/src/services/capability-packages/capability-service-registry.service.js");
   const { lorebooksRoutes } = await import("../../../packages/server/src/routes/lorebooks.routes.js");
-  const { createChatsStorage } = await import("../../../packages/server/src/services/storage/chats.storage.js");
   const requireServer = createRequire(new URL("../../../packages/server/package.json", import.meta.url));
   const Fastify = requireServer("fastify") as typeof import("fastify").default;
   const app = Fastify();
@@ -693,11 +828,81 @@ try {
       scanBody.entries.some((entry) => entry.name === "Inline Scan" && entry.content === "runtime placement"),
       "scan route returns inline provider entries alongside token counts",
     );
+    const cachedScan = await run();
+    const cachedInline = cachedScan.activatedEntries.find(({ providerEntry }) => providerEntry?.name === "Inline Scan");
+    assert(cachedInline?.providerEntry);
+    assert.equal(await lorebooks.getEntry(cachedInline.id), null, "inline entries have no stored row");
+    const assistant = await chats.createMessage({
+      chatId: scanChat.id,
+      role: "assistant",
+      content: "Cached reply",
+      characterId: null,
+    });
+    assert(assistant);
+    // Read the saved snapshot, even after the provider is gone. Unknown fields cannot escape normalization.
+    const cachedActivation = {
+      ...cachedInline,
+      providerEntry: { ...cachedInline.providerEntry, internalOnly: "omit" },
+    };
+    await chats.updateMessageExtra(assistant.id, {
+      lorebookScan: { ...cachedScan, activatedEntries: [cachedActivation] },
+    });
+    await capabilityModuleRuntime.deactivatePackage("allowed-placement");
+    const cachedResponse = await app.inject({ method: "GET", url: `/api/lorebooks/scan/${scanChat.id}` });
+    assert.equal(cachedResponse.statusCode, 200, cachedResponse.body);
+    const cachedRows = cachedResponse.json().entries;
+    assert.equal(cachedRows.length, 1);
+    for (const field of ["id", "lorebookId", "name", "content", "order", "keys", "constant", "selective"] as const)
+      assert.deepEqual(cachedRows[0][field], cachedInline.providerEntry[field], `cached provider ${field}`);
+    assert.equal(cachedRows[0].internalOnly, undefined);
+    for (const providerEntry of [
+      { ...cachedInline.providerEntry, id: "mismatched" },
+      { ...cachedInline.providerEntry, order: "100" },
+      { ...cachedInline.providerEntry, keys: [5] },
+      { ...cachedInline.providerEntry, constant: "true" },
+      null,
+    ]) {
+      await chats.updateMessageExtra(assistant.id, {
+        lorebookScan: { ...cachedScan, activatedEntries: [{ ...cachedInline, providerEntry }] },
+      });
+      const invalid = await app.inject({ method: "GET", url: `/api/lorebooks/scan/${scanChat.id}` });
+      assert.equal(invalid.statusCode, 200, invalid.body);
+      assert.deepEqual(invalid.json().entries, [], "malformed cached provider entries drop");
+    }
+    await capabilityModuleRuntime.activatePackage(app, "allowed-placement");
     const api =
       getCapabilityService<
         import("../../../packages/shared/src/types/capability-runtime.js").CapabilityServerPackageApi
       >("placement-api");
     assert.equal(typeof api?.registerLorebookProvider, "function");
+    const publicRequests: CapabilityLorebookProviderRequest[] = [];
+    api!.registerLorebookProvider!(
+      async (request) => {
+        publicRequests.push(request);
+        await new Promise((resolve) => setTimeout(resolve, 2_100));
+        return { entries: [{ lorebookId: managed.id, content: "slow provider" }] };
+      },
+      { timeoutMs: 5_000 },
+    );
+    const publicRequest = {
+      chatId: scanChat.id,
+      mode: "roleplay",
+      chatMeta: { mode: "game", chatMode: "conversation" },
+      regenerateMessageId: "msg-7",
+      currentLocation: location,
+      characterIds: [],
+      activeLorebookIds: [],
+      excludedLorebookIds: [],
+      scanMessages: [],
+    };
+    const slow = await collectCapabilityLorebookContributions(publicRequest);
+    assert.deepEqual(slow.failedPackageIds, [], "public registration timeout extends the default 2 s deadline");
+    assert.equal(slow.contributions[0]?.content, "slow provider");
+    assert.equal(publicRequests[0]?.mode, "roleplay");
+    assert.equal(publicRequests[0]?.regenerateMessageId, "msg-7");
+    assert.deepEqual(publicRequests[0]?.currentLocation, location);
+    const callerDeadline = await collectCapabilityLorebookContributions({ ...publicRequest, timeoutMs: 2_000 });
+    assert.deepEqual(callerDeadline.failedPackageIds, ["allowed-placement"], "caller deadline overrides registration");
     await capabilityModuleRuntime.deactivatePackage("allowed-placement");
     assert.equal(hasCapabilityLorebookProviders(), false, "deactivation releases the provider");
     assert.throws(() => api!.registerLorebookProvider!(() => ({ entries: [] })), /activation ended/);

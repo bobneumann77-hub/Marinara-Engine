@@ -43,6 +43,7 @@ export interface CapabilityLorebookProviderRegistration {
   packageId: string;
   version: string;
   handler: CapabilityLorebookProviderFn;
+  timeoutMs?: number;
 }
 
 /** Prompt callers supply metadata separately from claim exclusions. */
@@ -50,6 +51,9 @@ export type CapabilityLorebookContext = Pick<
   CapabilityRuntimeContext,
   "capabilityContext" | "userId" | "ownerScope"
 > & {
+  mode?: CapabilityLorebookProviderRequest["mode"];
+  regenerateMessageId?: CapabilityLorebookProviderRequest["regenerateMessageId"];
+  currentLocation?: CapabilityLorebookProviderRequest["currentLocation"];
   userExcludedLorebookIds?: string[];
 };
 
@@ -102,15 +106,18 @@ export async function collectCapabilityLorebookContributions(
   const failedLorebookIds = new Set<string>();
   const unhandledLorebookIds = new Set<string>();
   const chatMeta = request.chatMeta ?? {};
+  const chatMode =
+    typeof request.mode === "string"
+      ? request.mode
+      : typeof chatMeta.chatMode === "string"
+        ? chatMeta.chatMode
+        : typeof chatMeta.mode === "string"
+          ? chatMeta.mode
+          : "";
   const claims = request.chatId
     ? collectCapabilityLorebookClaims({
         chatId: request.chatId,
-        chatMode:
-          typeof chatMeta.chatMode === "string"
-            ? chatMeta.chatMode
-            : typeof chatMeta.mode === "string"
-              ? chatMeta.mode
-              : "",
+        chatMode,
         chatMeta,
       })
     : { byPackage: [] };
@@ -127,7 +134,7 @@ export async function collectCapabilityLorebookContributions(
           ownerScope: request.ownerScope,
         }),
         `lorebook provider ${packageId}`,
-        resolveContributorTimeout(request.timeoutMs),
+        resolveContributorTimeout(request.timeoutMs ?? provider.timeoutMs),
       );
       if (!result || !Array.isArray(result.entries)) throw new Error("Lorebook provider entries must be an array");
       if (

@@ -1344,6 +1344,7 @@ export async function processLorebooks(
     const book = allLorebooks.find((book) => book.id === contribution.lorebookId);
     if (
       !book?.enabled ||
+      !isLorebookScopeActiveForChat(book.scope, options?.chatId) ||
       effectiveUserExcludedLorebookIds.includes(book.id) ||
       (book.sourceAgentId && options?.excludedSourceAgentIds?.includes(book.sourceAgentId))
     )
@@ -1380,6 +1381,7 @@ export async function processLorebooks(
       };
     }
     if (options?.entryStateOverrides?.[synthetic.id]?.enabled === false) continue;
+    const ephemeralOverride = stored ? options?.entryStateOverrides?.[stored.id]?.ephemeral : undefined;
     const entry: LorebookEntry = {
       ...synthetic,
       name: contribution.name?.trim() || synthetic.name,
@@ -1389,6 +1391,7 @@ export async function processLorebooks(
       role: contribution.role ?? synthetic.role,
       outletName: contribution.outletName ?? synthetic.outletName,
       order: contribution.order ?? synthetic.order,
+      ephemeral: stored ? (ephemeralOverride !== undefined ? ephemeralOverride : stored.ephemeral) : null,
     };
     providerActivatedById.set(entry.id, {
       entry,
@@ -1400,7 +1403,7 @@ export async function processLorebooks(
       score: contribution.score,
     });
   }
-  const providerActivated = [...providerActivatedById.values()];
+  let providerActivated = [...providerActivatedById.values()];
   const forcedIds = uniqueStrings(options?.forcedEntryIds ?? []);
   const requestedForcedEntryIds = forcedEntriesOnly ? forcedIds : forcedIds.slice(0, LIMITS.MAX_LOREBOOK_ENTRIES);
   let forcedEntries = (await storage.listEligibleEntriesByIds(requestedForcedEntryIds, {
@@ -1448,7 +1451,8 @@ export async function processLorebooks(
   // content without deleting any row: a keeper entry anchored to a swipe that
   // is no longer active is excluded here, and re-included if the user swipes
   // back (same derived-validity semantics as Advanced Memory's recordValid).
-  const hasAttributedEntries = allEntries.some(
+  const entriesForStaleness = [...allEntries, ...providerActivated.map(({ entry }) => entry)];
+  const hasAttributedEntries = entriesForStaleness.some(
     (entry) => Array.isArray(entry.sourceMessageRefs) && entry.sourceMessageRefs.length > 0,
   );
   if (hasAttributedEntries) {
@@ -1457,7 +1461,7 @@ export async function processLorebooks(
     // it must still be swipe-validated there (and a missing id means the
     // message is gone everywhere, which stays fail-closed).
     const refIds = Array.from(
-      new Set(allEntries.flatMap((entry) => (entry.sourceMessageRefs ?? []).map((ref) => ref.id))),
+      new Set(entriesForStaleness.flatMap((entry) => (entry.sourceMessageRefs ?? []).map((ref) => ref.id))),
     );
     const swipeByMessageId = new Map(
       (
@@ -1467,7 +1471,7 @@ export async function processLorebooks(
           .where(inArray(messagesTable.id, refIds))
       ).map((row) => [row.id, row.activeSwipeIndex ?? 0]),
     );
-    allEntries = allEntries.filter((entry) => {
+    const hasActiveSourceMessages = (entry: LorebookEntry) => {
       if (!Array.isArray(entry.sourceMessageRefs) || entry.sourceMessageRefs.length === 0) return true;
       return entry.sourceMessageRefs.every((ref) => {
         const activeSwipeIndex = swipeByMessageId.get(ref.id);
@@ -1477,7 +1481,9 @@ export async function processLorebooks(
         if (activeSwipeIndex === undefined) return false;
         return ref.swipeIndex === null || activeSwipeIndex === ref.swipeIndex;
       });
-    });
+    };
+    allEntries = allEntries.filter(hasActiveSourceMessages);
+    providerActivated = providerActivated.filter(({ entry }) => hasActiveSourceMessages(entry));
   }
 
   // Apply per-chat entry state overrides — an entry that was disabled by ephemeral
@@ -1804,6 +1810,20 @@ export async function processLorebooks(
   };
   const finalActivated = budgetResult.selected;
 
+  const resolvedProviderActivated = providerActivated.flatMap((activated) => {
+    const resolved = resolveFinalLorebookContent(activated, resolveContent);
+    if (!resolved.content.trim() && !activated.entry.images?.length) {
+      resolved.rollback?.();
+      return [];
+    }
+    resolved.commit?.();
+    return [{ ...activated, entry: { ...activated.entry, content: resolved.content } }];
+  });
+  const combinedActivated = [
+    ...new Map(
+      [...finalActivated, ...resolvedProviderActivated].map((activated) => [activated.entry.id, activated]),
+    ).values(),
+  ];
   // Decrement ephemeral counters for activated entries.
   // When per-chat overrides are provided, track the countdown in those overrides
   // so each chat has independent ephemeral state. Otherwise fall back to global
@@ -1816,7 +1836,7 @@ export async function processLorebooks(
   } else if (overrides) {
     // Per-chat tracking: write to overrides, leave global entry untouched
     updatedOverrides = { ...overrides };
-    for (const a of finalActivated) {
+    for (const a of combinedActivated) {
       if (!a.sticky && a.entry.ephemeral !== null && a.entry.ephemeral > 0) {
         const remaining = a.entry.ephemeral - 1;
         updatedOverrides[a.entry.id] = {
@@ -1829,7 +1849,7 @@ export async function processLorebooks(
   } else if (options?.chatId) {
     // Legacy path: first call for this chat (no overrides yet) — initialise per-chat overrides
     updatedOverrides = {};
-    for (const a of finalActivated) {
+    for (const a of combinedActivated) {
       if (!a.sticky && a.entry.ephemeral !== null && a.entry.ephemeral > 0) {
         const remaining = a.entry.ephemeral - 1;
         updatedOverrides[a.entry.id] = {
@@ -1851,20 +1871,6 @@ export async function processLorebooks(
       ? serializeTimingStateMap(updatedTimingMap)
       : undefined;
 
-  const resolvedProviderActivated = providerActivated.flatMap((activated) => {
-    const resolved = resolveFinalLorebookContent(activated, resolveContent);
-    if (!resolved.content.trim()) {
-      resolved.rollback?.();
-      return [];
-    }
-    resolved.commit?.();
-    return [{ ...activated, entry: { ...activated.entry, content: resolved.content } }];
-  });
-  const combinedActivated = [
-    ...new Map(
-      [...finalActivated, ...resolvedProviderActivated].map((activated) => [activated.entry.id, activated]),
-    ).values(),
-  ];
   const result = processActivatedEntries(combinedActivated, 0, options?.wrapFormat);
   const providerIds = new Set(resolvedProviderActivated.map(({ entry }) => entry.id));
 

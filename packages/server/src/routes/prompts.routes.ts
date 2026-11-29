@@ -27,6 +27,8 @@ import { parsePresetParameters } from "../services/prompt/assembler.js";
 import { resolveReasoningMacroValue } from "../services/generation/provider-generation-runtime.js";
 import { cardPromptText } from "../services/prompt/card-text.js";
 import { resolveLorebookScopeExclusions } from "../services/lorebook/game-lorebook-scope.js";
+import { capabilityPromptLocation } from "../services/generation/capability-prompt-runtime.js";
+import { resolveOwnerSpatialProjection } from "../services/spatial-context/projection.js";
 import { createChatsStorage } from "../services/storage/chats.storage.js";
 import { createConnectionsStorage } from "../services/storage/connections.storage.js";
 import { createCharactersStorage } from "../services/storage/characters.storage.js";
@@ -500,7 +502,11 @@ export async function promptsRoutes(app: FastifyInstance) {
         advancedMemory: preview.body.prompt?.advancedMemory,
       };
     }
-    const lorebookScopeExclusions = resolveLorebookScopeExclusions(chat.mode, chatMeta, { chatId });
+    const ownerSpatialProjection = await resolveOwnerSpatialProjection(chatId, {}, chatMeta);
+    const lorebookScopeExclusions = resolveLorebookScopeExclusions(chat.mode, chatMeta, {
+      chatId,
+      currentLocation: capabilityPromptLocation(ownerSpatialProjection, chat.mode),
+    });
     const mappedMessages = chatMessages.map((m: any) => ({
       role: m.role === "narrator" ? ("system" as const) : (m.role as "user" | "assistant" | "system"),
       content: m.content as string,

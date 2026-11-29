@@ -67,6 +67,7 @@ import {
 } from "../services/lorebook/embeddings.js";
 import { resolveOwnerSpatialProjection } from "../services/spatial-context/projection.js";
 import { resolveLorebookScopeExclusions } from "../services/lorebook/game-lorebook-scope.js";
+import { capabilityPromptLocation } from "../services/generation/capability-prompt-runtime.js";
 import {
   buildPromptMacroContext,
   resolveMacrosWithVariableSnapshot,
@@ -179,6 +180,10 @@ type CachedLorebookScanEntry = {
   activationSources: string[];
   matchType?: "keyword" | "semantic" | "constant" | "sticky";
   semanticScore?: number;
+  providerEntry?: Pick<
+    LorebookEntry,
+    "id" | "lorebookId" | "name" | "content" | "order" | "keys" | "constant" | "selective"
+  >;
 };
 
 type CachedLorebookScan = {
@@ -214,9 +219,33 @@ function normalizeCachedLorebookScan(raw: unknown): CachedLorebookScan | null {
     ? value.activatedEntries.flatMap((entry): CachedLorebookScanEntry[] => {
         const candidate = parseRecord(entry);
         if (typeof candidate.id !== "string") return [];
+        const provider = parseRecord(candidate.providerEntry);
+        const providerEntry: CachedLorebookScanEntry["providerEntry"] =
+          provider.id === candidate.id &&
+          typeof provider.lorebookId === "string" &&
+          typeof provider.name === "string" &&
+          typeof provider.content === "string" &&
+          typeof provider.order === "number" &&
+          Number.isFinite(provider.order) &&
+          Array.isArray(provider.keys) &&
+          provider.keys.every((key) => typeof key === "string") &&
+          typeof provider.constant === "boolean" &&
+          typeof provider.selective === "boolean"
+            ? {
+                id: candidate.id,
+                lorebookId: provider.lorebookId,
+                name: provider.name,
+                content: provider.content,
+                order: provider.order,
+                keys: provider.keys,
+                constant: provider.constant,
+                selective: provider.selective,
+              }
+            : undefined;
         return [
           {
             id: candidate.id,
+            ...(providerEntry ? { providerEntry } : {}),
             ...(typeof candidate.content === "string" ? { content: candidate.content } : {}),
             matchedKeys: Array.isArray(candidate.matchedKeys)
               ? candidate.matchedKeys.filter((key): key is string => typeof key === "string")
@@ -1167,7 +1196,7 @@ export async function lorebooksRoutes(app: FastifyInstance) {
         );
         const providerEntryById = new Map(
           cachedScan.activatedEntries.flatMap((entry) =>
-            "providerEntry" in entry && entry.providerEntry ? [[entry.id, entry.providerEntry]] : [],
+            entry.providerEntry ? [[entry.id, entry.providerEntry] as const] : [],
           ),
         );
         const activeEntries =
@@ -1204,7 +1233,11 @@ export async function lorebooksRoutes(app: FastifyInstance) {
       }
     }
 
-    const lorebookScopeExclusions = resolveLorebookScopeExclusions(chat?.mode, chatMeta, { chatId: chat?.id });
+    const ownerSpatialProjection = await resolveOwnerSpatialProjection(chatId, {}, chatMeta);
+    const lorebookScopeExclusions = resolveLorebookScopeExclusions(chat?.mode, chatMeta, {
+      chatId: chat?.id,
+      currentLocation: capabilityPromptLocation(ownerSpatialProjection, chat?.mode ?? ""),
+    });
     const scanSourceMessages = selectMessagesForLastGenerationScan(chatMessages);
     const scanMessages = scanSourceMessages.map((m) => ({
       role: (m.role === "narrator" ? "system" : m.role) as string,
@@ -1346,8 +1379,6 @@ export async function lorebooksRoutes(app: FastifyInstance) {
     } catch (err) {
       logger.debug(err, "[lorebooks] Semantic scan preview failed; falling back to keyword-only preview");
     }
-
-    const ownerSpatialProjection = await resolveOwnerSpatialProjection(chatId, {}, chatMeta);
 
     const result = await processLorebooks(app.db, scanMessages, gameStateForScan, {
       chatId,

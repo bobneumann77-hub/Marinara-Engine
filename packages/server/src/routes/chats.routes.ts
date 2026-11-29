@@ -4184,7 +4184,14 @@ export async function chatsRoutes(app: FastifyInstance) {
           promptMacroContext.lastInput = [...mappedMessages]
             .reverse()
             .find((message) => message.role === "user")?.content;
-          const lorebookScopeExclusions = resolveLorebookScopeExclusions(chatMode, chatMeta, { chatId: req.params.id });
+          // Peek drops trailing replies, so providers preview a regenerate of the first one dropped.
+          const firstDroppedReplyId: unknown = filteredMessages[mappedMessages.length]?.id;
+          const peekRegenerateMessageId = typeof firstDroppedReplyId === "string" ? firstDroppedReplyId : null;
+          const lorebookScopeExclusions = resolveLorebookScopeExclusions(chatMode, chatMeta, {
+            chatId: req.params.id,
+            regenerateMessageId: peekRegenerateMessageId,
+            currentLocation: capabilityPromptLocation(ownerSpatialProjection, chatMode),
+          });
           const activeLorebookIds = Array.isArray(chatMeta.activeLorebookIds)
             ? (chatMeta.activeLorebookIds as string[])
             : [];
@@ -4304,10 +4311,7 @@ export async function chatsRoutes(app: FastifyInstance) {
               : [];
           // Package context (prompt-context packages such as the Lorebook Manager), placed the way a turn places it.
           // Without it a chat whose books a package claims shows no lore here, since the scans above skip them.
-          // Read-only: the request says `preview`, so packages record nothing. Peek drops trailing replies, so it
-          // previews them as a regenerate of the first one dropped.
-          const firstDroppedReplyId: unknown = filteredMessages[mappedMessages.length]?.id;
-          const peekRegenerateMessageId = typeof firstDroppedReplyId === "string" ? firstDroppedReplyId : null;
+          // Read-only: the request says `preview`, so packages record nothing.
           const withPackageContext = async (
             messages: Array<{ role: "system" | "user" | "assistant"; content: string }>,
             wrapFormat?: "xml" | "markdown" | "none",

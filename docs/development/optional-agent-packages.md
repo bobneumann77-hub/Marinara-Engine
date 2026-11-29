@@ -1891,7 +1891,7 @@ Older Engines ignore the option, so a package can always pass it. Declare 1.815 
 
 ### Capability API 1.840: runtime lorebook placement and grouping
 
-`api.registerLorebookProvider(handler)` lets a package return lorebook entries for Engine placement. It requires
+`api.registerLorebookProvider(handler, { timeoutMs })` lets a package return lorebook entries for Engine placement. The options argument is optional. It requires
 the `prompt-context` permission and a `registerLorebookClaims` claim for the current chat. Feature-detect the
 optional method, or declare capability API 1.840 when the package requires it. Registration returns a cleanup
 function; deactivation removes the provider and rejects registrations from the ended activation.
@@ -1902,6 +1902,9 @@ The handler receives `(request, context)` and returns `{ entries, handledLoreboo
 exclusions, without package claims. `presetOutletNames` lists unique, trimmed names from `{{outlet::name}}` macros
 in enabled preset sections; disabled sections and groups are omitted. Names remain case-sensitive.
 `context` identifies the package and version and carries the caller's capability context.
+`request.mode` is the authoritative chat mode, ahead of `chatMeta.chatMode` and `chatMeta.mode`. `regenerateMessageId`
+identifies the message a swipe replaces, or is null for a new reply. `currentLocation` is null without a map owned
+by the current mode; otherwise it contains `{ locationId, path, lorebookEntryIds }` from the resolved World Maps location.
 Previews run the same provider with `previewOnly: true`; the handler should return its picks without recording state.
 Providers do not run in hosted multiplayer rooms or for exact player-selected entry lists.
 
@@ -1910,21 +1913,25 @@ unclaimed contributions. With `entryId`, Engine resolves the enabled stored entr
 that lorebook. Disabled books, entries and ancestor folders, excluded source agents and user exclusions still win.
 Without `entryId`, supply `content`; `id` and `name` are optional, and Engine namespaces the inline id by package.
 Inline contributions also require an existing, enabled, claimed book and respect user and source exclusions.
+All contributions respect the book's chat scope. Stored entries with missing or inactive source-message swipes are excluded.
 
-| Entry field | Behavior |
-| --- | --- |
-| `content` | Overrides the raw template of an inline or stored entry. Omission uses the stored content. Engine expands includes and resolves macros before placement. |
-| `position` | `before`, `after`, `depth` or `outlet`. Defaults to the stored position, or `before` for inline entries. |
-| `depth`, `role` | Defaults to the stored values, or depth `4` and role `system`. Roles are `system`, `user` and `assistant`. |
-| `outletName` | Named outlet target. Defaults to the stored name. An unnamed outlet has no injection target. |
-| `order` | Interleaves with native entries in the same placement; defaults to the stored order or `100`. |
-| `groupTag` | Adjacent visible entries sharing a trimmed, non-empty tag get one wrapper in the preset's `xml`, `markdown` or `none` format. Each Before, After and named outlet bucket groups separately; depth groups also require equal depth and role. Empty content is dropped after macros, so empty groups emit nothing. |
-| `score`, `source` | Optional activation metadata retained in scan results. |
+| Entry field       | Behavior                                                                                                                                                                                                                                                                                                         |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `content`         | Overrides the raw template of an inline or stored entry. Omission uses the stored content. Engine expands includes and resolves macros before placement.                                                                                                                                                         |
+| `position`        | `before`, `after`, `depth` or `outlet`. Defaults to the stored position, or `before` for inline entries.                                                                                                                                                                                                         |
+| `depth`, `role`   | Defaults to the stored values, or depth `4` and role `system`. Roles are `system`, `user` and `assistant`.                                                                                                                                                                                                       |
+| `outletName`      | Named outlet target. Defaults to the stored name. An unnamed outlet has no injection target.                                                                                                                                                                                                                     |
+| `order`           | Interleaves with native entries in the same placement; defaults to the stored order or `100`.                                                                                                                                                                                                                    |
+| `groupTag`        | Adjacent visible entries sharing a trimmed, non-empty tag get one wrapper in the preset's `xml`, `markdown` or `none` format. Each Before, After and named outlet bucket groups separately; depth groups also require equal depth and role. Empty content is dropped after macros, so empty groups emit nothing. |
+| `score`, `source` | Optional activation metadata retained in scan results.                                                                                                                                                                                                                                                           |
 
 Provider entries are deduplicated by entry id, with provider placement taking precedence, and retain stored images.
-They do not advance native sticky, cooldown, delay or ephemeral state; the package owns its retrieval state.
+Image-only stored entries remain active when resolved text is empty. Stored provider entries use per-chat ephemeral
+overrides and consume one count when included in a live turn; previews leave countdowns unchanged. Inline entries
+have no persisted countdown. Providers do not advance native sticky, cooldown or delay state.
 
-Providers share prompt-context's default 2 s deadline, capped at 5 s for a caller requesting a longer timeout.
+Providers share prompt-context's default 2 s deadline. The registration's `timeoutMs` can extend it to 5 s; a caller's
+explicit timeout takes precedence, with the same limits.
 A throw, timeout or malformed non-array `entries` restores only that package's claimed books to the native scan
 before it runs. User and host exclusions remain in force. A successful `{ entries: [] }` handles the claimed books
 without a fallback scan. `handledLorebookIds` defaults to all of the package's claims; an explicit subset leaves the

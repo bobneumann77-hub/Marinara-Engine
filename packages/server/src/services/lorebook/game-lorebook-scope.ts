@@ -33,8 +33,9 @@ function readTrimmedString(value: unknown): string | null {
 export function resolveLorebookScopeExclusions(
   chatMode: unknown,
   metadata: Record<string, unknown> | null | undefined,
-  options?: { chatId?: string | null },
+  options?: { chatId?: string | null } & Pick<CapabilityLorebookContext, "regenerateMessageId" | "currentLocation">,
 ): LorebookScopeExclusions {
+  const normalizedChatMode = typeof chatMode === "string" ? chatMode : "";
   const userExcludedLorebookIds = Array.isArray(metadata?.excludedLorebookIds)
     ? (metadata.excludedLorebookIds as unknown[]).filter(
         (value): value is string => typeof value === "string" && value.trim().length > 0,
@@ -47,7 +48,7 @@ export function resolveLorebookScopeExclusions(
   const claimedLorebookIds = options?.chatId
     ? collectCapabilityLorebookClaims({
         chatId: options.chatId,
-        chatMode: typeof chatMode === "string" ? chatMode : "",
+        chatMode: normalizedChatMode,
         chatMeta: metadata ?? {},
       }).lorebookIds
     : [];
@@ -60,6 +61,9 @@ export function resolveLorebookScopeExclusions(
     ...(options?.chatId
       ? {
           capabilityProvider: {
+            mode: normalizedChatMode,
+            regenerateMessageId: options.regenerateMessageId,
+            currentLocation: options.currentLocation,
             capabilityContext: { ...metadata, mode: chatMode },
             userExcludedLorebookIds: nonClaimExcludedLorebookIds,
           },

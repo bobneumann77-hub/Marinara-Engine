@@ -106,7 +106,7 @@ type CapabilityActivationContext = {
       options?: CapabilityPromptContextOptions,
     ): Cleanup;
     registerLorebookClaims(resolver: CapabilityLorebookClaimResolver): Cleanup;
-    registerLorebookProvider(handler: CapabilityLorebookProviderFn): Cleanup;
+    registerLorebookProvider(handler: CapabilityLorebookProviderFn, options?: { timeoutMs?: number }): Cleanup;
     /** Offer the model a tool this package handles. Requires the `tools` permission. */
     registerTool(registration: CapabilityToolRegistration): Cleanup;
     /** Contribute badges to the Home achievements panel, shown under this package's own section.
@@ -445,7 +445,7 @@ class CapabilityModuleRuntime {
           },
           // Claims change what the Engine injects, so they ride on the same permission as prompt context.
           // Contract in capability-lorebook-claims.service.ts.
-          registerLorebookProvider: (handler) => {
+          registerLorebookProvider: (handler, options) => {
             if (!installed.manifest.permissions?.includes("prompt-context")) {
               throw new Error(
                 `Capability package ${installed.id} must declare the "prompt-context" permission to provide lorebooks`,
@@ -459,6 +459,7 @@ class CapabilityModuleRuntime {
                 packageId: installed.id,
                 version: installed.manifest.version,
                 handler,
+                timeoutMs: options?.timeoutMs,
               }),
             );
           },

@@ -866,7 +866,11 @@ export async function registerDryRunRoute(app: FastifyInstance) {
       userMessage,
       attachments: body.attachments,
     });
-    const lorebookScopeExclusions = resolveLorebookScopeExclusions(chatMode, chatMeta, { chatId });
+    const lorebookScopeExclusions = resolveLorebookScopeExclusions(chatMode, chatMeta, {
+      chatId,
+      regenerateMessageId,
+      currentLocation: capabilityPromptLocation(ownerSpatialProjection, chatMode),
+    });
     const lorebookTokenBudget = resolveDryRunLorebookTokenBudget(chatMeta);
     if (!impersonate && rawUserMessage.trim()) {
       chatMessages = [
