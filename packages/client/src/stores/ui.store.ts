@@ -79,6 +79,8 @@ export type Panel =
   | "bot-browser"
   | "extensions";
 export type ChatModeShortcut = "conversation" | "roleplay" | "game";
+/** Where an impersonate's result goes: posted as your message, or written into the message box as a draft. */
+export type ImpersonateResult = "post" | "draft";
 
 /** Not saved: a Home surface the omnibar or a Command Center row asks Home to open. */
 export type HomeRequest = { kind: "faq" | "widgets" | "credits" } | { kind: "tab"; tab: string };
@@ -1131,6 +1133,8 @@ export interface UIState {
   customQuickReplies: CustomQuickReply[];
   /** Remembered expand/collapse state of Chat Settings sections, keyed by section id. */
   chatSettingsExpandedSections: Record<string, boolean>;
+  /** Chat Settings sections pinned to Quick Access, by section id, in the order they show. */
+  chatSettingsQuickAccess: string[];
   confirmBeforeDelete: boolean;
   /** When true, chat exports include saved thinking/reasoning metadata. */
   includeReasoningInExports: boolean;
@@ -1371,6 +1375,8 @@ export interface UIState {
   impersonateBlockAgents: boolean;
   /** When true, Roleplay impersonates send each character's Public Face in place of its card (#9427). Persisted. */
   impersonatePublicFaces: boolean;
+  /** Where an impersonate's result goes: posted as your message, or into the message box as a draft. Synced. */
+  impersonateResult: ImpersonateResult;
 
   /** Transient: true when center content area is too narrow (overflow detected) */
   centerCompact: boolean;
@@ -1622,6 +1628,10 @@ export interface UIState {
   updateCustomQuickReply: (id: string, patch: Partial<Omit<CustomQuickReply, "id">>) => void;
   removeCustomQuickReply: (id: string) => void;
   setChatSettingsSectionExpanded: (id: string, open: boolean) => void;
+  /** Pins a Chat Settings section to Quick Access, or unpins it. */
+  toggleChatSettingsQuickAccess: (id: string) => void;
+  /** Swaps two pinned sections in Quick Access (a chip and the one beside it on screen). */
+  swapChatSettingsQuickAccess: (id: string, otherId: string) => void;
   setConfirmBeforeDelete: (v: boolean) => void;
   setIncludeReasoningInExports: (v: boolean) => void;
   setIncludePrivateNotesInExports: (v: boolean) => void;
@@ -1723,6 +1733,7 @@ export interface UIState {
   setAddCyoaChoicesToMessage: (v: boolean) => void;
   setImpersonatePresetId: (id: string | null) => void;
   setImpersonateBlockAgents: (v: boolean) => void;
+  setImpersonateResult: (v: ImpersonateResult) => void;
   setImpersonatePublicFaces: (v: boolean) => void;
 
   /** Legacy migration helpers for browser-local custom themes. */
@@ -2039,6 +2050,7 @@ export function pickSyncedSettings(state: UIState) {
     showQuickReplyImpersonate: state.showQuickReplyImpersonate,
     customQuickReplies: state.customQuickReplies,
     chatSettingsExpandedSections: state.chatSettingsExpandedSections,
+    chatSettingsQuickAccess: state.chatSettingsQuickAccess,
     confirmBeforeDelete: state.confirmBeforeDelete,
     includeReasoningInExports: state.includeReasoningInExports,
     includePrivateNotesInExports: state.includePrivateNotesInExports,
@@ -2148,6 +2160,7 @@ export function pickSyncedSettings(state: UIState) {
     impersonatePresetId: state.impersonatePresetId,
     impersonateBlockAgents: state.impersonateBlockAgents,
     impersonatePublicFaces: state.impersonatePublicFaces,
+    impersonateResult: state.impersonateResult,
     learnedGameSetupOptions: state.learnedGameSetupOptions,
   };
 }
@@ -2330,6 +2343,7 @@ export function pickPersistedUIState(state: UIState) {
     showQuickReplyImpersonate: state.showQuickReplyImpersonate,
     customQuickReplies: state.customQuickReplies,
     chatSettingsExpandedSections: state.chatSettingsExpandedSections,
+    chatSettingsQuickAccess: state.chatSettingsQuickAccess,
     confirmBeforeDelete: state.confirmBeforeDelete,
     includeReasoningInExports: state.includeReasoningInExports,
     includePrivateNotesInExports: state.includePrivateNotesInExports,
@@ -2442,6 +2456,7 @@ export function pickPersistedUIState(state: UIState) {
     impersonatePresetId: state.impersonatePresetId,
     impersonateBlockAgents: state.impersonateBlockAgents,
     impersonatePublicFaces: state.impersonatePublicFaces,
+    impersonateResult: state.impersonateResult,
     learnedGameSetupOptions: state.learnedGameSetupOptions,
     rememberedGameSetupText: state.rememberedGameSetupText,
   };
@@ -2687,6 +2702,7 @@ export const useUIStore = create<UIState>()(
         showQuickReplyImpersonate: true,
         customQuickReplies: [],
         chatSettingsExpandedSections: {},
+        chatSettingsQuickAccess: [],
         confirmBeforeDelete: true,
         includeReasoningInExports: false,
         includePrivateNotesInExports: false,
@@ -2812,6 +2828,7 @@ export const useUIStore = create<UIState>()(
         impersonatePresetId: null,
         impersonateBlockAgents: false,
         impersonatePublicFaces: false,
+        impersonateResult: "post",
 
         // Chats and the panels share one sidebar: opening Chats takes the place of an open panel.
         toggleSidebar: () =>
@@ -3433,6 +3450,21 @@ export const useUIStore = create<UIState>()(
           set((state) => ({
             chatSettingsExpandedSections: { ...state.chatSettingsExpandedSections, [id]: open },
           })),
+        toggleChatSettingsQuickAccess: (id) =>
+          set((state) => ({
+            chatSettingsQuickAccess: state.chatSettingsQuickAccess.includes(id)
+              ? state.chatSettingsQuickAccess.filter((entry) => entry !== id)
+              : [...state.chatSettingsQuickAccess, id],
+          })),
+        swapChatSettingsQuickAccess: (id, otherId) =>
+          set((state) => {
+            const list = [...state.chatSettingsQuickAccess];
+            const from = list.indexOf(id);
+            const to = list.indexOf(otherId);
+            if (from < 0 || to < 0 || from === to) return state;
+            [list[from], list[to]] = [list[to]!, list[from]!];
+            return { chatSettingsQuickAccess: list };
+          }),
         setConfirmBeforeDelete: (v) => set({ confirmBeforeDelete: v }),
         setIncludeReasoningInExports: (v) => set({ includeReasoningInExports: v }),
         setIncludePrivateNotesInExports: (v) => set({ includePrivateNotesInExports: v }),
@@ -3717,6 +3749,7 @@ export const useUIStore = create<UIState>()(
         setImpersonatePresetId: (id) => set({ impersonatePresetId: id }),
         setImpersonateBlockAgents: (v) => set({ impersonateBlockAgents: v }),
         setImpersonatePublicFaces: (v) => set({ impersonatePublicFaces: v }),
+        setImpersonateResult: (v) => set({ impersonateResult: v === "draft" ? "draft" : "post" }),
         setHasMigratedCustomThemesToServer: (v) => set({ hasMigratedCustomThemesToServer: v }),
         clearLegacyCustomThemes: () => set({ customThemes: [], activeCustomTheme: null }),
         setHasCompletedOnboarding: (v) => set({ hasCompletedOnboarding: v }),
@@ -4474,6 +4507,9 @@ export const useUIStore = create<UIState>()(
           mariAppearancePackId: getMariAppearancePack(persisted.mariAppearancePackId).id,
           mariUnlockedPackIds: Array.isArray(persisted.mariUnlockedPackIds)
             ? persisted.mariUnlockedPackIds.filter((id): id is string => typeof id === "string")
+            : [],
+          chatSettingsQuickAccess: Array.isArray(persisted.chatSettingsQuickAccess)
+            ? persisted.chatSettingsQuickAccess.filter((id): id is string => typeof id === "string")
             : [],
           recentChatBackgrounds: Array.isArray(persisted.recentChatBackgrounds)
             ? persisted.recentChatBackgrounds.filter((url): url is string => typeof url === "string").slice(0, 4)
