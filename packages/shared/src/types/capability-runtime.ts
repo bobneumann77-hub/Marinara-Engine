@@ -73,10 +73,7 @@ export type CapabilityLorebookProviderFn = (
 export interface CapabilityServerPackageApi {
   runtime: CapabilityRuntimeHost;
   /** Requires `prompt-context` and an active `registerLorebookClaims` claim for this chat. */
-  registerLorebookProvider?(
-    handler: CapabilityLorebookProviderFn,
-    options?: { timeoutMs?: number },
-  ): void | (() => void);
+  registerLorebookProvider?(handler: CapabilityLorebookProviderFn, options?: { timeoutMs?: number }): () => void;
 }
 
 export type CapabilityRuntimeLogArgument = unknown;

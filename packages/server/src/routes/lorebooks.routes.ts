@@ -1204,7 +1204,7 @@ export async function lorebooksRoutes(app: FastifyInstance) {
           cachedScan.activatedEntries.length > 0
             ? await Promise.all(
                 cachedScan.activatedEntries.map(
-                  async (entry) => (await storage.getEntry(entry.id)) ?? providerEntryById.get(entry.id),
+                  async (entry) => providerEntryById.get(entry.id) ?? (await storage.getEntry(entry.id)),
                 ),
               ).then((entries) => entries.filter(Boolean))
             : [];
@@ -1417,7 +1417,7 @@ export async function lorebooksRoutes(app: FastifyInstance) {
     const activeEntries =
       result.activatedEntryIds.length > 0
         ? await Promise.all(
-            result.activatedEntryIds.map(async (id) => (await storage.getEntry(id)) ?? providerEntryById.get(id)),
+            result.activatedEntryIds.map(async (id) => providerEntryById.get(id) ?? (await storage.getEntry(id))),
           ).then((entries) => entries.filter(Boolean))
         : [];
 

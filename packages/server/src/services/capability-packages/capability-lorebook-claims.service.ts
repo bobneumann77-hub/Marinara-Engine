@@ -103,6 +103,7 @@ export async function collectCapabilityLorebookContributions(
   const contributions: Array<CapabilityLorebookContributionEntry & { packageId: string }> = [];
   const failedPackageIds: string[] = [];
   const handledPackageIds: string[] = [];
+  const handledLorebookIds = new Set<string>();
   const failedLorebookIds = new Set<string>();
   const unhandledLorebookIds = new Set<string>();
   const chatMeta = request.chatMeta ?? {};
@@ -154,7 +155,13 @@ export async function collectCapabilityLorebookContributions(
       }
       contributions.push(...packageContributions);
       if (result.handledLorebookIds) {
-        for (const id of lorebookIds) if (!result.handledLorebookIds.includes(id)) unhandledLorebookIds.add(id);
+        const handledSet = new Set(result.handledLorebookIds);
+        for (const id of lorebookIds) {
+          if (handledSet.has(id)) handledLorebookIds.add(id);
+          else unhandledLorebookIds.add(id);
+        }
+      } else {
+        for (const id of lorebookIds) handledLorebookIds.add(id);
       }
       handledPackageIds.push(packageId);
     } catch (error) {
@@ -167,8 +174,8 @@ export async function collectCapabilityLorebookContributions(
     contributions,
     failedPackageIds,
     handledPackageIds,
-    failedLorebookIds: [...failedLorebookIds],
-    unhandledLorebookIds: [...unhandledLorebookIds],
+    failedLorebookIds: [...failedLorebookIds].filter((id) => !handledLorebookIds.has(id)),
+    unhandledLorebookIds: [...unhandledLorebookIds].filter((id) => !handledLorebookIds.has(id)),
   };
 }
 

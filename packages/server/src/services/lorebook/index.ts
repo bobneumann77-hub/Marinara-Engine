@@ -1360,6 +1360,7 @@ export async function processLorebooks(
       !book?.enabled ||
       !isLorebookScopeActiveForChat(book.scope, options?.chatId) ||
       effectiveUserExcludedLorebookIds.includes(book.id) ||
+      (options?.onlyLorebookIds && !options.onlyLorebookIds.includes(book.id)) ||
       (book.sourceAgentId && options?.excludedSourceAgentIds?.includes(book.sourceAgentId))
     )
       continue;
@@ -1599,6 +1600,16 @@ export async function processLorebooks(
     gameState ?? null,
     options?.chatId,
   );
+  if (providerActivated.length > 0) {
+    const contextFilterOpts = {
+      activeCharacterIds: matchingContext.activeCharacterIds,
+      activeCharacterTags: matchingContext.activeCharacterTags,
+      generationTriggers: options?.generationTriggers ?? ["chat"],
+    };
+    providerActivated = providerActivated.filter(({ entry }) =>
+      lorebookEntryPassesContextFilters(entry, contextFilterOpts),
+    );
+  }
 
   // Scan for activated entries.
   // Bound the default global scan window so a lorebook/entry that leaves

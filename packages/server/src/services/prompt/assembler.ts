@@ -341,7 +341,7 @@ export function extractPresetOutletNames(sections: Array<{ enabled?: boolean; co
   const names = new Set<string>();
   for (const section of sections) {
     if (section.enabled === false) continue;
-    for (const match of (section.content ?? "").matchAll(/\{\{\s*outlet\s*::\s*([^{}]+?)\s*\}\}/gi)) {
+    for (const match of (section.content ?? "").matchAll(/\{\{outlet::([^{}]+?)\}\}/gi)) {
       const name = match[1]!.trim();
       if (name) names.add(name);
     }

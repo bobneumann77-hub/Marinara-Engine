@@ -385,7 +385,7 @@ try {
     extractPresetOutletNames([
       { content: "{{OUTLET:: Cast }} {{outlet::Cast}} {{outlet::cast}}" },
       { enabled: false, content: "{{outlet::off}}" },
-      { content: "{{outlet:: }} {{outlet::broken" },
+      { content: "{{outlet:: }} {{outlet::broken {{ outlet :: Space }}" },
     ]),
     ["Cast", "cast"],
     "outlets preserve case, trim and deduplicate; disabled sections are ignored",
@@ -672,6 +672,7 @@ try {
   assert.equal((await run()).worldInfoBefore, "only provider");
   entries = [];
   assert.equal((await run()).totalEntries, 0, "successful empty result never rescans claimed books");
+  const callsBeforeExact = seenProviderRequests.length;
   assert.equal(
     (
       await processLorebooks(db, [], null, {
@@ -684,6 +685,7 @@ try {
     0,
     "exact player selections do not run providers",
   );
+  assert.equal(seenProviderRequests.length, callsBeforeExact, "exact player selections do not call providers");
   const callsBeforeOtherChat = seenProviderRequests.length;
   await processLorebooks(db, [], null, { chatId: "other-chat", capabilityProvider: { capabilityContext: meta } });
   assert.equal(seenProviderRequests.length, callsBeforeOtherChat, "no matching per-chat claim means no provider call");
@@ -747,6 +749,71 @@ try {
   releaseProvider();
   releaseHealthyProvider();
   releaseHealthyClaim();
+
+  // Overlapping claims: if another provider handles a shared book cleanly, a failed/unhandled peer cannot reopen native scan.
+  const releaseOverlapClaim = registerCapabilityLorebookClaims("healthy", () => [plain.id, managed.id]);
+  const releaseOverlapProvider = registerCapabilityLorebookProvider({
+    packageId: "healthy",
+    version: "1",
+    handler: () => ({ entries: [] }),
+  });
+  releaseProvider = register(() => {
+    throw new Error("overlapping failure");
+  });
+  const overlapFailed = await collectCapabilityLorebookContributions({
+    chatId,
+    chatMeta: meta,
+    characterIds: [],
+    activeLorebookIds: [],
+    excludedLorebookIds: [],
+    scanMessages: [],
+  });
+  assert.deepEqual(overlapFailed.failedLorebookIds, []);
+  assert.equal((await run()).totalEntries, 0, "healthy overlap suppresses native fallback after peer failure");
+  releaseProvider();
+  releaseProvider = register(() => ({ entries: [], handledLorebookIds: [] }));
+  const overlapUnhandled = await collectCapabilityLorebookContributions({
+    chatId,
+    chatMeta: meta,
+    characterIds: [],
+    activeLorebookIds: [],
+    excludedLorebookIds: [],
+    scanMessages: [],
+  });
+  assert.deepEqual(overlapUnhandled.unhandledLorebookIds, []);
+  assert.equal((await run()).totalEntries, 0, "healthy overlap suppresses native fallback after peer leaves unhandled");
+  releaseProvider();
+  releaseOverlapProvider();
+  releaseOverlapClaim();
+
+  // Stored provider entries still obey host character and generation-trigger filters.
+  await lorebooks.update(plain.id, { enabled: false });
+  const restricted = (await lorebooks.createEntry({
+    lorebookId: managed.id,
+    name: "Restricted Court",
+    keys: ["court"],
+    content: "Char A secret.",
+    characterFilterMode: "include",
+    characterFilterIds: ["char-a"],
+    generationTriggerFilterMode: "exclude",
+    generationTriggerFilters: ["narrator"],
+  } as Parameters<typeof lorebooks.createEntry>[0])) as unknown as { id: string };
+  releaseProvider = register(() => ({
+    entries: [{ lorebookId: managed.id, entryId: restricted.id }],
+  }));
+  const forA = await run("xml", meta.excludedLorebookIds, { characterIds: ["char-a"], generationTriggers: ["chat"] });
+  assert.deepEqual(forA.activatedEntryIds, [restricted.id]);
+  const forB = await run("xml", meta.excludedLorebookIds, { characterIds: ["char-b"], generationTriggers: ["chat"] });
+  assert.deepEqual(forB.activatedEntryIds, []);
+  const forNarrator = await run("xml", meta.excludedLorebookIds, {
+    characterIds: ["char-a"],
+    generationTriggers: ["narrator"],
+  });
+  assert.deepEqual(forNarrator.activatedEntryIds, []);
+  await lorebooks.removeEntry(restricted.id);
+  await lorebooks.update(plain.id, { enabled: true });
+  releaseProvider();
+
   releasePlacementClaim();
   assert.equal(hasCapabilityLorebookProviders(), false);
 
