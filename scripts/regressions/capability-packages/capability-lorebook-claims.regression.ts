@@ -5,9 +5,17 @@
  * resolver claims nothing.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type {
+  CapabilityLorebookProviderFn,
+  CapabilityLorebookContributionEntry,
+  CapabilityLorebookProviderRequest,
+} from "../../../packages/shared/src/types/capability-runtime.js";
+import type { AssemblerInput } from "../../../packages/server/src/services/prompt/assembler.js";
 
 const dir = mkdtempSync(join(tmpdir(), "marinara-lorebook-claims-"));
 process.env.DATA_DIR = dir;
@@ -17,27 +25,39 @@ process.env.LOG_LEVEL = "silent";
 
 const { getDB, closeDB } = await import("../../../packages/server/src/db/connection.js");
 const { createLorebooksStorage } = await import("../../../packages/server/src/services/storage/lorebooks.storage.js");
-const { processLorebooks } = await import("../../../packages/server/src/services/lorebook/index.js");
+const { processLorebooks, scopeLorebookScanResultToCharacterContext } =
+  await import("../../../packages/server/src/services/lorebook/index.js");
 const { resolveLorebookScopeExclusions } =
   await import("../../../packages/server/src/services/lorebook/game-lorebook-scope.js");
-const { registerCapabilityLorebookClaims, collectCapabilityLorebookClaims } =
-  await import("../../../packages/server/src/services/capability-packages/capability-lorebook-claims.service.js");
+const {
+  registerCapabilityLorebookClaims,
+  collectCapabilityLorebookClaims,
+  registerCapabilityLorebookProvider,
+  hasCapabilityLorebookProviders,
+  collectCapabilityLorebookContributions,
+} = await import("../../../packages/server/src/services/capability-packages/capability-lorebook-claims.service.js");
 const { registerCapabilityPromptContext } =
   await import("../../../packages/server/src/services/capability-packages/capability-prompt-context.service.js");
 const { capabilityPromptLocation, createClaimedLorebookRescan, injectCapabilityContexts } =
   await import("../../../packages/server/src/services/generation/capability-prompt-runtime.js");
+const { supportedCapabilityApi } = await import("../../../packages/shared/src/schemas/capability-package.schema.js");
+const { assemblePrompt, extractPresetOutletNames } =
+  await import("../../../packages/server/src/services/prompt/assembler.js");
+const { promptSection } = await import("../fixtures/prompt-helpers.js");
 
 const db = await getDB();
 try {
   const lorebooks = createLorebooksStorage(db);
   const create = (name: string) =>
-    lorebooks.create({ name, isGlobal: true } as Parameters<typeof lorebooks.create>[0]) as Promise<{ id: string }>;
+    lorebooks.create({ name, isGlobal: true } as Parameters<typeof lorebooks.create>[0]) as unknown as Promise<{
+      id: string;
+    }>;
   const managed = await create("Fae Courts");
   const plain = await create("Weather");
   const entry = (lorebookId: string, name: string, keys: string[]) =>
     lorebooks.createEntry({ lorebookId, name, keys, content: `${name} lore.` } as Parameters<
       typeof lorebooks.createEntry
-    >[0]) as Promise<{ id: string }>;
+    >[0]) as unknown as Promise<{ id: string }>;
   const court = await entry(managed.id, "Unseelie Court", ["court"]);
   const hall = await entry(managed.id, "Moonlit Hall", []);
   const rain = await entry(plain.id, "Rain", ["court"]);
@@ -196,6 +216,497 @@ try {
   assert.deepEqual(seenRequests[0]?.currentLocation, location);
   releaseSeeing();
   releaseClaim();
+
+  // 1.840 providers use Engine placement, not a second prompt-context block.
+  assert.deepEqual(supportedCapabilityApi, { major: 1, minor: 840 });
+  const chatId = "placement-chat";
+  const meta = { mode: "roleplay", excludedLorebookIds: [] as string[] };
+  const releasePlacementClaim = registerCapabilityLorebookClaims("placement", (request) =>
+    request.chatId === chatId && request.chatMode === "roleplay" ? [managed.id] : null,
+  );
+  const seenProviderRequests: CapabilityLorebookProviderRequest[] = [];
+  let entries: CapabilityLorebookContributionEntry[] = [];
+  const register = (
+    handler: CapabilityLorebookProviderFn = (request, context) => {
+      assert.equal(context.packageId, "placement");
+      assert.equal(context.version, "1.0.0");
+      seenProviderRequests.push(request);
+      return { entries };
+    },
+  ) => registerCapabilityLorebookProvider({ packageId: "placement", version: "1.0.0", handler });
+  let releaseProvider = register();
+  assert.equal(hasCapabilityLorebookProviders(), true);
+  const inline = (
+    content: string,
+    overrides: Partial<CapabilityLorebookContributionEntry> = {},
+  ): CapabilityLorebookContributionEntry => ({ lorebookId: managed.id, content, ...overrides });
+  const run = (wrapFormat: "xml" | "markdown" | "none" = "xml", userExcludedLorebookIds = meta.excludedLorebookIds) => {
+    const scope = resolveLorebookScopeExclusions(
+      "roleplay",
+      { ...meta, excludedLorebookIds: userExcludedLorebookIds },
+      { chatId },
+    );
+    return processLorebooks(db, [{ role: "user", content: "court" }], null, {
+      chatId,
+      characterIds: [],
+      activeLorebookIds: [],
+      ...scope,
+      wrapFormat,
+      resolveContent: (content) => content.replaceAll("{{user}}", "Mari").replaceAll("{{empty}}", ""),
+    });
+  };
+
+  await lorebooks.updateEntry(rain.id, { order: 20 });
+  await lorebooks.updateEntry(court.id, {
+    position: 1,
+    order: 33,
+    depth: 3,
+    role: "assistant",
+    outletName: "DB Outlet",
+    ephemeral: 3,
+    sticky: 3,
+    images: [{ path: "/api/lorebooks/entry-images/00000000-0000-4000-8000-000000000001.png", caption: "Court" }],
+  });
+  entries = [
+    inline("first {{user}}", { order: 10 }),
+    inline("last", { order: 30 }),
+    { lorebookId: managed.id, entryId: court.id, content: "heading {{user}}", source: "retrieval", score: 0.9 },
+    inline("depth-one", { position: "depth", depth: 0, role: "assistant", groupTag: "memories", order: 1 }),
+    inline("depth-two", { position: "depth", depth: 0, role: "assistant", groupTag: "memories", order: 2 }),
+    inline("user-depth", { position: "depth", depth: 0, role: "user", groupTag: "memories", order: 3 }),
+    inline("outlet {{user}}", { position: "outlet", outletName: "Cast" }),
+  ];
+  const placed = await run();
+  assert.equal(placed.worldInfoBefore, "first Mari\n\nRain lore.\n\nlast", "native and provider order interleave");
+  assert.equal(placed.worldInfoAfter, "heading Mari", "DB placement defaults and raw content override");
+  assert.equal(placed.outlets.Cast, "outlet Mari");
+  assert.equal(placed.depthEntries.length, 2, "same depth/role/tag merges, a different role stays separate");
+  assert.deepEqual(
+    placed.depthEntries.map(({ depth, role }) => ({ depth, role })),
+    [
+      { depth: 0, role: "assistant" },
+      { depth: 0, role: "user" },
+    ],
+  );
+  assert.match(placed.depthEntries[0]!.content, /<memories>[\s\S]*depth-one[\s\S]*depth-two[\s\S]*<\/memories>/);
+  assert.equal(placed.activatedEntries.find(({ id }) => id === court.id)?.source, "retrieval");
+  assert.equal(placed.activatedEntries.find(({ id }) => id === court.id)?.score, 0.9);
+  assert.equal(placed.imageEntries?.[0]?.id, court.id, "provider entries retain stored images");
+  assert.equal(placed.imageEntries?.[0]?.content, "heading Mari");
+  assert.equal(
+    placed.updatedEntryStateOverrides?.[court.id],
+    undefined,
+    "provider entries don't consume native ephemeral state",
+  );
+  assert.equal(
+    placed.updatedEntryTimingStates?.[court.id],
+    undefined,
+    "provider entries don't enter native timing state",
+  );
+  const storedCourt = (await lorebooks.getEntry(court.id)) as unknown as { content: string };
+  assert.equal(storedCourt.content, "Unseelie Court lore.", "stored content is untouched");
+  const scoped = scopeLorebookScanResultToCharacterContext(
+    placed,
+    await lorebooks.listEligibleEntriesByIds([rain.id]),
+    { characterId: "reader" },
+  );
+  assert.equal(scoped.worldInfoAfter, placed.worldInfoAfter, "responder filtering retains provider placement");
+  assert.deepEqual(scoped.depthEntries, placed.depthEntries, "responder filtering retains inline entries and groups");
+
+  const section = (id: string, content: string, extra: Partial<AssemblerInput["sections"][number]> = {}) =>
+    promptSection({ id, identifier: id, name: id, content, skipWrap: "true", ...extra });
+  const sections = [
+    section("outlet", "{{ OUTLET :: Cast }} {{outlet::Cast}}"),
+    section("disabled", "{{outlet::Disabled}}", { enabled: "false" }),
+    section("hidden-group", "{{outlet::Hidden}}", { groupId: "off" }),
+    section("before", "", { isMarker: "true", markerConfig: JSON.stringify({ type: "world_info_before" }) }),
+    section("after", "", { isMarker: "true", markerConfig: JSON.stringify({ type: "world_info_after" }) }),
+    section("history", "", { isMarker: "true", markerConfig: JSON.stringify({ type: "chat_history" }) }),
+  ];
+  const input: AssemblerInput = {
+    db,
+    chatId,
+    characterIds: [],
+    personaName: "Mari",
+    personaDescription: "",
+    chatMessages: [{ role: "user", content: "court" }],
+    preset: {
+      id: "placement",
+      name: "Placement",
+      sectionOrder: JSON.stringify(sections.map(({ id }) => id)),
+      groupOrder: "[]",
+      wrapFormat: "xml",
+      parameters: "{}",
+      variableGroups: "[]",
+      variableValues: "{}",
+    },
+    sections,
+    groups: [
+      { id: "off", presetId: "placement", name: "off", parentGroupId: null, order: 0, enabled: "false", createdAt: "" },
+    ],
+    choiceBlocks: [],
+    chatChoices: {},
+    previewOnly: true,
+    activeLorebookIds: [],
+    excludedLorebookIds: [managed.id],
+    capabilityLorebookContext: { capabilityContext: meta, userExcludedLorebookIds: [] },
+  };
+  assert.deepEqual(
+    extractPresetOutletNames([
+      { content: "{{OUTLET:: Cast }} {{outlet::Cast}} {{outlet::cast}}" },
+      { enabled: false, content: "{{outlet::off}}" },
+      { content: "{{outlet:: }} {{outlet::broken" },
+    ]),
+    ["Cast", "cast"],
+    "outlets preserve case, trim and deduplicate; disabled sections are ignored",
+  );
+  const requestCount = seenProviderRequests.length;
+  const assembled = await assemblePrompt(input);
+  assert.equal(seenProviderRequests.length, requestCount + 1, "outlets and lorebook markers share one provider scan");
+  assert.deepEqual(seenProviderRequests.at(-1)?.presetOutletNames, ["Cast"]);
+  assert.equal(seenProviderRequests.at(-1)?.previewOnly, true);
+  assert.deepEqual(seenProviderRequests.at(-1)?.activeLorebookIds, []);
+  assert.deepEqual(seenProviderRequests.at(-1)?.excludedLorebookIds, []);
+  const prompt = assembled.messages.map(({ content }) => content).join("\n");
+  assert.match(prompt, /outlet Mari/);
+  assert.match(prompt, /heading Mari/);
+  assert.match(prompt, /first Mari[\s\S]*Rain lore[\s\S]*last/);
+  assert.ok(assembled.messages.some(({ role, content }) => role === "assistant" && content.includes("depth-one")));
+  assert.ok(assembled.messages.some(({ role, content }) => role === "user" && content.includes("user-depth")));
+
+  for (const position of ["after", "depth", "outlet"] as const) {
+    const native = (await lorebooks.createEntry({
+      lorebookId: plain.id,
+      name: `native ${position}`,
+      content: `native-${position}`,
+      keys: ["court"],
+      position: { after: 1, depth: 2, outlet: 7 }[position],
+      depth: 0,
+      role: "assistant",
+      outletName: "Cast",
+      order: 20,
+    })) as unknown as { id: string };
+    entries = [10, 30].map((order) =>
+      inline(`provider-${order}`, { position, depth: 0, role: "assistant", outletName: "Cast", order }),
+    );
+    const interleaved = await run("none");
+    const text =
+      position === "after"
+        ? interleaved.worldInfoAfter
+        : position === "outlet"
+          ? interleaved.outlets.Cast!
+          : interleaved.depthEntries.map(({ content }) => content).join("\n");
+    assert.match(text, new RegExp(`provider-10[\\s\\S]*native-${position}[\\s\\S]*provider-30`));
+    const assembledInterleaved = await assemblePrompt({ ...input, preset: { ...input.preset, wrapFormat: "none" } });
+    assert.match(
+      assembledInterleaved.messages.map(({ content }) => content).join("\n"),
+      new RegExp(`provider-10[\\s\\S]*native-${position}[\\s\\S]*provider-30`),
+    );
+    await lorebooks.removeEntry(native.id);
+  }
+
+  // Group only visible, adjacent entries inside each placement bucket, after macro expansion.
+  for (const wrapFormat of ["xml", "markdown", "none"] as const) {
+    entries = (["before", "after", "outlet", "depth"] as const).flatMap((position) => [
+      inline("{{empty}}", { position, outletName: "Cast", groupTag: "empty", order: 1 }),
+      inline("A {{user}}", { position, outletName: "Cast", groupTag: " locations ", order: 2 }),
+      inline("{{empty}}", { position, outletName: "Cast", groupTag: "locations", order: 3 }),
+      inline("B", { position, outletName: "Cast", groupTag: "locations", order: 4 }),
+      inline("separator", { position, outletName: "Cast", order: 5 }),
+      inline("C", { position, outletName: "Cast", groupTag: "locations", order: 6 }),
+    ]);
+    const grouped = await run(wrapFormat);
+    for (const text of [
+      grouped.worldInfoBefore,
+      grouped.worldInfoAfter,
+      grouped.outlets.Cast!,
+      grouped.depthEntries.map(({ content }) => content).join("\n"),
+    ]) {
+      assert.doesNotMatch(text, /<empty>|## empty/);
+      assert.ok(text.indexOf("A Mari") < text.indexOf("B") && text.indexOf("B") < text.indexOf("separator"));
+      if (wrapFormat === "xml") assert.equal(text.match(/<locations>/g)?.length, 2);
+      if (wrapFormat === "markdown") assert.equal(text.match(/## locations/g)?.length, 2);
+      if (wrapFormat === "none") assert.doesNotMatch(text, /locations|<|##/);
+    }
+  }
+  entries = [inline("safe wrapper", { groupTag: "<2 Places!>" })];
+  assert.match((await run()).worldInfoBefore, /<group_2_places>/, "group tags produce a valid XML name");
+
+  // Missing content uses the enabled DB entry; explicit placement overrides its saved defaults.
+  entries = [{ lorebookId: managed.id, entryId: court.id, position: "depth" }];
+  const dbDefaults = await run();
+  assert.deepEqual(dbDefaults.depthEntries, [
+    { content: "Unseelie Court lore.", depth: 3, role: "assistant", order: 33 },
+  ]);
+  entries = [{ lorebookId: managed.id, entryId: court.id, position: "outlet" }];
+  assert.equal((await run()).outlets["DB Outlet"], "Unseelie Court lore.");
+  entries = [
+    { lorebookId: managed.id, entryId: court.id, content: "discarded" },
+    { lorebookId: managed.id, entryId: court.id, content: "last contribution" },
+  ];
+  const deduplicated = await run();
+  assert.equal(deduplicated.activatedEntryIds.filter((id) => id === court.id).length, 1);
+  assert.equal(deduplicated.worldInfoAfter, "last contribution");
+
+  // Includes and macros take the same path for stored and inline contributions.
+  entries = [inline("{{include::Moonlit Hall}} {{user}}")];
+  assert.match((await run()).worldInfoBefore, /Moonlit Hall lore\. Mari/);
+  entries = [inline("{{empty}}", { groupTag: "gone" })];
+  assert.doesNotMatch((await run()).worldInfoBefore, /gone/);
+
+  const disabledBook = await create("disabled provider book");
+  await lorebooks.update(disabledBook.id, { enabled: false });
+  const disabledEntry = (await lorebooks.createEntry({
+    lorebookId: managed.id,
+    name: "off",
+    enabled: false,
+    content: "BAD",
+  })) as unknown as { id: string };
+  const folder = (await lorebooks.createFolder(managed.id, { name: "off folder", enabled: false })) as unknown as {
+    id: string;
+  };
+  const folderEntry = (await lorebooks.createEntry({
+    lorebookId: managed.id,
+    folderId: folder!.id,
+    name: "in folder",
+    content: "BAD",
+  })) as unknown as { id: string };
+  const releaseDisabledClaim = registerCapabilityLorebookClaims("disabled-provider", () => [disabledBook.id]);
+  const releaseDisabledProvider = registerCapabilityLorebookProvider({
+    packageId: "disabled-provider",
+    version: "1",
+    handler: () => ({ entries: [{ lorebookId: disabledBook.id, content: "BAD" }] }),
+  });
+  entries = [
+    inline("BAD", { lorebookId: plain.id }),
+    inline("BAD", { entryId: rain.id }), // lies about the DB entry's book
+    inline("BAD", { entryId: disabledEntry!.id }),
+    inline("BAD", { entryId: folderEntry!.id }),
+    inline("BAD", { entryId: "missing" }),
+    inline("BAD", { depth: -1 }),
+    inline("BAD", { name: "x".repeat(201) }),
+    inline("fallback-named", { name: "   " }),
+  ];
+  const filteredResult = await run();
+  assert.equal(
+    filteredResult.worldInfoBefore,
+    "Rain lore.\n\nfallback-named",
+    "unclaimed, mismatched, disabled, overlong-name and malformed entries drop without failing the scan",
+  );
+  assert.equal(
+    filteredResult.activatedEntries.find((entry) => entry.content === "fallback-named")?.name,
+    "Package lore",
+    "whitespace inline name keeps fallback name",
+  );
+  entries = [{ lorebookId: managed.id, entryId: court.id }];
+  assert.equal(
+    (
+      await processLorebooks(db, [], null, {
+        chatId,
+        characterIds: [],
+        entryStateOverrides: { [court.id]: { enabled: false } },
+        capabilityProvider: { capabilityContext: meta, userExcludedLorebookIds: [] },
+      })
+    ).totalEntries,
+    0,
+    "per-chat entryStateOverrides disable provider-backed entries too",
+  );
+  entries = [inline("BAD")];
+  assert.equal(
+    (await run("xml", [managed.id])).worldInfoBefore,
+    "Rain lore.",
+    "explicit user exclusions also gate inline entries",
+  );
+  assert.deepEqual(seenProviderRequests.at(-1)?.excludedLorebookIds, [managed.id]);
+  releaseDisabledProvider();
+  releaseDisabledClaim();
+  await lorebooks.update(managed.id, { sourceAgentId: "excluded-source" });
+  const sourceScope = resolveLorebookScopeExclusions("roleplay", meta, { chatId });
+  const sourceExcluded = await processLorebooks(db, [], null, {
+    chatId,
+    ...sourceScope,
+    excludedSourceAgentIds: ["excluded-source"],
+  });
+  assert.equal(sourceExcluded.totalEntries, 0, "source exclusions also gate inline contributions");
+  await lorebooks.update(managed.id, { sourceAgentId: null });
+
+  // Zero native entries and no active books still reaches the provider, including an inline-only book.
+  await lorebooks.update(plain.id, { enabled: false });
+  entries = [inline("only provider")];
+  assert.equal((await run()).worldInfoBefore, "only provider");
+  entries = [];
+  assert.equal((await run()).totalEntries, 0, "successful empty result never rescans claimed books");
+  assert.equal(
+    (
+      await processLorebooks(db, [], null, {
+        chatId,
+        activeLorebookIds: [],
+        forcedEntriesOnly: true,
+        capabilityProvider: { capabilityContext: meta, userExcludedLorebookIds: [] },
+      })
+    ).totalEntries,
+    0,
+    "exact player selections do not run providers",
+  );
+  const callsBeforeOtherChat = seenProviderRequests.length;
+  await processLorebooks(db, [], null, { chatId: "other-chat", capabilityProvider: { capabilityContext: meta } });
+  assert.equal(seenProviderRequests.length, callsBeforeOtherChat, "no matching per-chat claim means no provider call");
+
+  // One failed provider restores only its claimed books; a healthy empty provider keeps its books claimed.
+  await lorebooks.updateEntry(court.id, { position: 0 });
+  await lorebooks.update(plain.id, { enabled: true });
+  const releaseHealthyClaim = registerCapabilityLorebookClaims("healthy", () => [plain.id]);
+  const releaseHealthyProvider = registerCapabilityLorebookProvider({
+    packageId: "healthy",
+    version: "1",
+    handler: () => ({ entries: [] }),
+  });
+  releaseProvider();
+  const keepAlive = setInterval(() => {}, 1_000);
+  try {
+    for (const handler of [
+      () => {
+        throw new Error("broken");
+      },
+      () => ({ entries: null }) as unknown as ReturnType<CapabilityLorebookProviderFn>,
+      () => new Promise<never>(() => {}),
+    ] satisfies CapabilityLorebookProviderFn[]) {
+      releaseProvider = register(handler);
+      const fallback = await run();
+      assert.deepEqual(
+        fallback.activatedEntryIds,
+        [court.id],
+        "only the failed package's book returns to native scanning",
+      );
+      assert.equal((await run("xml", [managed.id])).totalEntries, 0, "fallback cannot undo the user's exclusion");
+      releaseProvider();
+    }
+  } finally {
+    clearInterval(keepAlive);
+  }
+  releaseProvider = register(() => {
+    throw new Error("collector failure");
+  });
+  const failureReport = await collectCapabilityLorebookContributions({
+    chatId,
+    chatMeta: meta,
+    characterIds: [],
+    activeLorebookIds: [],
+    excludedLorebookIds: [],
+    scanMessages: [],
+  });
+  assert.deepEqual(failureReport.failedPackageIds, ["placement"]);
+  assert.deepEqual(failureReport.failedLorebookIds, [managed.id]);
+  assert.deepEqual(failureReport.handledPackageIds, ["healthy"]);
+  releaseProvider();
+  releaseProvider = register(() => ({ entries: [], handledLorebookIds: [] }));
+  assert.deepEqual((await run()).activatedEntryIds, [court.id], "an explicit unhandled book is scanned natively");
+  releaseProvider();
+  const staleProvider = register(() => {
+    throw new Error("old activation");
+  });
+  releaseProvider = register(() => ({ entries: [] }));
+  staleProvider();
+  assert.equal((await run()).totalEntries, 0, "stale cleanup leaves the replacement provider live");
+  releaseProvider();
+  releaseHealthyProvider();
+  releaseHealthyClaim();
+  releasePlacementClaim();
+  assert.equal(hasCapabilityLorebookProviders(), false);
+
+  // Exercise the public API through a verified package activation, including permission and stale-API guards.
+  const { capabilityModuleRuntime } =
+    await import("../../../packages/server/src/services/capability-packages/capability-module-runtime.service.js");
+  const { getCapabilityService } =
+    await import("../../../packages/server/src/services/capability-packages/capability-service-registry.service.js");
+  const { lorebooksRoutes } = await import("../../../packages/server/src/routes/lorebooks.routes.js");
+  const { createChatsStorage } = await import("../../../packages/server/src/services/storage/chats.storage.js");
+  const requireServer = createRequire(new URL("../../../packages/server/package.json", import.meta.url));
+  const Fastify = requireServer("fastify") as typeof import("fastify").default;
+  const app = Fastify();
+  app.decorate("db", db);
+  await app.register(lorebooksRoutes, { prefix: "/api/lorebooks" });
+  const source = `export function activate({ api }) {
+    api.registerLorebookProvider(() => ({
+      entries: [{ lorebookId: ${JSON.stringify(managed.id)}, id: "inline-scan-1", name: "Inline Scan", content: "runtime placement" }],
+    }));
+    api.registerLorebookClaims(() => [${JSON.stringify(managed.id)}]);
+    api.registerService("placement-api", api);
+  }`;
+  const fixtures = ["allowed-placement", "denied-placement"].map((id) => {
+    const manifest = {
+      schemaVersion: 2,
+      id,
+      name: id,
+      version: "1.0.0",
+      description: "Lorebook placement proof",
+      engine: { min: "2.3.0", maxExclusive: "3.0.0" },
+      kind: ["agent"],
+      capabilityApi: { major: 1, minor: 840 },
+      builtAgainst: { engineVersion: "2.5.2", engineCommit: "0".repeat(40) },
+      entrypoints: { server: "server.mjs" },
+      permissions: id === "allowed-placement" ? ["prompt-context"] : [],
+      restartRequired: false,
+      files: [
+        {
+          path: "server.mjs",
+          bytes: Buffer.byteLength(source),
+          sha256: createHash("sha256").update(source).digest("hex"),
+        },
+      ],
+    };
+    const root = join(dir, "capability-packages", "versions", id, "1.0.0");
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, "manifest.json"), JSON.stringify(manifest));
+    writeFileSync(join(root, "server.mjs"), source);
+    return {
+      id,
+      version: "1.0.0",
+      manifest,
+      installedAt: new Date().toISOString(),
+      status: "active",
+      readiness: "ready",
+      error: null,
+      legacy: false,
+    };
+  });
+  writeFileSync(
+    join(dir, "capability-packages", "installed.json"),
+    JSON.stringify({ schemaVersion: 1, packages: fixtures }),
+  );
+  try {
+    await capabilityModuleRuntime.activatePackage(app, "allowed-placement");
+    assert.match((await run()).worldInfoBefore, /runtime placement/);
+    const chats = createChatsStorage(db);
+    const scanChat = await chats.create({
+      name: "Scan route inline proof",
+      mode: "roleplay",
+      characterIds: [],
+      metadata: JSON.stringify(meta),
+    });
+    assert(scanChat);
+    await chats.createMessage({ chatId: scanChat.id, role: "user", content: "Hello", characterId: null });
+    const scanResponse = await app.inject({ method: "GET", url: `/api/lorebooks/scan/${scanChat.id}` });
+    assert.equal(scanResponse.statusCode, 200, scanResponse.body);
+    const scanBody = scanResponse.json() as { entries: Array<{ name: string; content: string; lorebookName: string }> };
+    assert.ok(
+      scanBody.entries.some((entry) => entry.name === "Inline Scan" && entry.content === "runtime placement"),
+      "scan route returns inline provider entries alongside token counts",
+    );
+    const api =
+      getCapabilityService<
+        import("../../../packages/shared/src/types/capability-runtime.js").CapabilityServerPackageApi
+      >("placement-api");
+    assert.equal(typeof api?.registerLorebookProvider, "function");
+    await capabilityModuleRuntime.deactivatePackage("allowed-placement");
+    assert.equal(hasCapabilityLorebookProviders(), false, "deactivation releases the provider");
+    assert.throws(() => api!.registerLorebookProvider!(() => ({ entries: [] })), /activation ended/);
+    await assert.rejects(capabilityModuleRuntime.activatePackage(app, "denied-placement"), /prompt-context/);
+    assert.equal(hasCapabilityLorebookProviders(), false, "permission failure cannot leave a provider registered");
+  } finally {
+    await capabilityModuleRuntime.stop();
+    await app.close();
+  }
 
   // Let a swallowed rejection settle before the process could report it as unhandled.
   await new Promise((resolve) => setTimeout(resolve, 20));

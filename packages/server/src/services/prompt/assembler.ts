@@ -180,6 +180,7 @@ export interface AssemblerInput {
   forcedLorebookEntryIds?: string[];
   /** Lorebook IDs that should be excluded even if otherwise scoped to the chat. */
   excludedLorebookIds?: string[];
+  capabilityLorebookContext?: MarkerContext["capabilityLorebookContext"];
   /** Source agent IDs whose generated lorebooks should be excluded from scanning. */
   excludedLorebookSourceAgentIds?: string[];
   /** When true, lorebook markers expand to empty content without scanning global or scoped lorebooks. */
@@ -300,6 +301,19 @@ export function getPresetGenerationParameters(
   return preset && isStockMarinaraUniversalPreset(preset) ? {} : parsePresetParameters(preset?.parameters ?? "{}");
 }
 
+/** Outlet names are trimmed, exact and case-sensitive, like macro lookup. */
+export function extractPresetOutletNames(sections: Array<{ enabled?: boolean; content?: string | null }>): string[] {
+  const names = new Set<string>();
+  for (const section of sections) {
+    if (section.enabled === false) continue;
+    for (const match of (section.content ?? "").matchAll(/\{\{\s*outlet\s*::\s*([^{}]+?)\s*\}\}/gi)) {
+      const name = match[1]!.trim();
+      if (name) names.add(name);
+    }
+  }
+  return [...names];
+}
+
 export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOutput> {
   const wrapFormat = (input.preset.wrapFormat || "xml") as WrapFormat;
   const chatSummary = input.advancedMemory ? null : (input.chatSummary ?? null);
@@ -358,6 +372,8 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
     }
     return [section.content];
   });
+
+  const presetOutletNames = extractPresetOutletNames(enabledSectionContents.map((content) => ({ content })));
 
   // Build macro context (character names and primary card fields resolved from IDs)
   const macroCtx = await buildPromptMacroContext({
@@ -549,6 +565,8 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
     activeLorebookIds: input.activeLorebookIds ?? [],
     forcedLorebookEntryIds: input.forcedLorebookEntryIds ?? [],
     excludedLorebookIds: input.excludedLorebookIds ?? [],
+    capabilityLorebookContext: input.capabilityLorebookContext,
+    presetOutletNames,
     excludedLorebookSourceAgentIds: input.excludedLorebookSourceAgentIds ?? [],
     disableLorebooks: input.disableLorebooks === true,
     chatEmbedding: input.chatEmbedding ?? null,

@@ -1889,6 +1889,47 @@ connection's cache time applies.
 
 Older Engines ignore the option, so a package can always pass it. Declare 1.815 when the package relies on it.
 
+### Capability API 1.840: runtime lorebook placement and grouping
+
+`api.registerLorebookProvider(handler)` lets a package return lorebook entries for Engine placement. It requires
+the `prompt-context` permission and a `registerLorebookClaims` claim for the current chat. Feature-detect the
+optional method, or declare capability API 1.840 when the package requires it. Registration returns a cleanup
+function; deactivation removes the provider and rejects registrations from the ended activation.
+
+The handler receives `(request, context)` and returns `{ entries, handledLorebookIds?, diagnostics? }`.
+`request` contains `chatId`, `chatMeta`, `characterIds`, `personaId`, `activeLorebookIds`, `excludedLorebookIds`,
+`scanMessages`, `presetOutletNames`, `previewOnly` and `generationTriggers`. Exclusions here contain user and host
+exclusions, without package claims. `presetOutletNames` lists unique, trimmed names from `{{outlet::name}}` macros
+in enabled preset sections; disabled sections and groups are omitted. Names remain case-sensitive.
+`context` identifies the package and version and carries the caller's capability context.
+Previews run the same provider with `previewOnly: true`; the handler should return its picks without recording state.
+Providers do not run in hosted multiplayer rooms or for exact player-selected entry lists.
+
+Every contribution requires `lorebookId`, which must be claimed by the returning package. Engine warns and drops
+unclaimed contributions. With `entryId`, Engine resolves the enabled stored entry and verifies that it belongs to
+that lorebook. Disabled books, entries and ancestor folders, excluded source agents and user exclusions still win.
+Without `entryId`, supply `content`; `id` and `name` are optional, and Engine namespaces the inline id by package.
+Inline contributions also require an existing, enabled, claimed book and respect user and source exclusions.
+
+| Entry field | Behavior |
+| --- | --- |
+| `content` | Overrides the raw template of an inline or stored entry. Omission uses the stored content. Engine expands includes and resolves macros before placement. |
+| `position` | `before`, `after`, `depth` or `outlet`. Defaults to the stored position, or `before` for inline entries. |
+| `depth`, `role` | Defaults to the stored values, or depth `4` and role `system`. Roles are `system`, `user` and `assistant`. |
+| `outletName` | Named outlet target. Defaults to the stored name. An unnamed outlet has no injection target. |
+| `order` | Interleaves with native entries in the same placement; defaults to the stored order or `100`. |
+| `groupTag` | Adjacent visible entries sharing a trimmed, non-empty tag get one wrapper in the preset's `xml`, `markdown` or `none` format. Each Before, After and named outlet bucket groups separately; depth groups also require equal depth and role. Empty content is dropped after macros, so empty groups emit nothing. |
+| `score`, `source` | Optional activation metadata retained in scan results. |
+
+Provider entries are deduplicated by entry id, with provider placement taking precedence, and retain stored images.
+They do not advance native sticky, cooldown, delay or ephemeral state; the package owns its retrieval state.
+
+Providers share prompt-context's default 2 s deadline, capped at 5 s for a caller requesting a longer timeout.
+A throw, timeout or malformed non-array `entries` restores only that package's claimed books to the native scan
+before it runs. User and host exclusions remain in force. A successful `{ entries: [] }` handles the claimed books
+without a fallback scan. `handledLorebookIds` defaults to all of the package's claims; an explicit subset leaves the
+other claimed books to native scanning. API 1.839 prompt-context contributors keep their existing claimed-book rescan.
+
 ### Capability API 1.839: lorebook management for packages
 
 For packages that manage lorebooks themselves, such as the Lorebook Manager: its graph, its retrieval and its

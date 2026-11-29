@@ -1662,7 +1662,9 @@ const capabilityPackageManifestBaseSchema = z
 //        ask for up to 5 s, and a claiming package whose contributor fails has its claimed books re-scanned that turn. Shared `EntityRef` helpers name relationship targets (`char:`, `persona:`, `book:`,
 //        `loc:`), and duplicating a lorebook keeps those links. Soft seam: the resource methods are optional and the
 //        others feature-detect, so a package declares 1.839 only when it cannot work without them.
-export const supportedCapabilityApi = Object.freeze({ major: 1, minor: 839 } as const);
+// 1.840: registerLorebookProvider places claimed lore through native Before/After/Depth/Outlet buckets,
+//        with post-macro groupTag wrappers and failed-provider native fallback. Requires prompt-context.
+export const supportedCapabilityApi = Object.freeze({ major: 1, minor: 840 } as const);
 
 const capabilityApiVersionSchema = z
   .object({

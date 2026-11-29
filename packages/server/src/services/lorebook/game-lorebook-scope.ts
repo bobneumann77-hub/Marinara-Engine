@@ -1,10 +1,14 @@
 import { collectCapabilityLorebookClaims } from "../capability-packages/capability-lorebook-claims.service.js";
+import type { CapabilityLorebookContext } from "../capability-packages/capability-lorebook-claims.service.js";
 
 export const GAME_LOREBOOK_KEEPER_SOURCE_ID = "game-lorebook-keeper";
 
 export type LorebookScopeExclusions = {
   excludedLorebookIds: string[];
   excludedSourceAgentIds: string[];
+  /** User and host exclusions, without package claims. These always win over provider fallback. */
+  userExcludedLorebookIds: string[];
+  capabilityProvider?: CapabilityLorebookContext;
 };
 
 function readTrimmedString(value: unknown): string | null {
@@ -47,11 +51,21 @@ export function resolveLorebookScopeExclusions(
         chatMeta: metadata ?? {},
       }).lorebookIds
     : [];
+  const nonClaimExcludedLorebookIds = [
+    ...new Set([...userExcludedLorebookIds, ...(gameLorebookId ? [gameLorebookId] : [])]),
+  ];
 
   return {
-    excludedLorebookIds: [
-      ...new Set([...userExcludedLorebookIds, ...(gameLorebookId ? [gameLorebookId] : []), ...claimedLorebookIds]),
-    ],
+    userExcludedLorebookIds: nonClaimExcludedLorebookIds,
+    ...(options?.chatId
+      ? {
+          capabilityProvider: {
+            capabilityContext: { ...metadata, mode: chatMode },
+            userExcludedLorebookIds: nonClaimExcludedLorebookIds,
+          },
+        }
+      : {}),
+    excludedLorebookIds: [...new Set([...nonClaimExcludedLorebookIds, ...claimedLorebookIds])],
     excludedSourceAgentIds: hideGameKeeper ? [GAME_LOREBOOK_KEEPER_SOURCE_ID] : [],
   };
 }

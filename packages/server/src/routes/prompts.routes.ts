@@ -583,6 +583,7 @@ export async function promptsRoutes(app: FastifyInstance) {
       activeLorebookIds: Array.isArray(chatMeta.activeLorebookIds) ? (chatMeta.activeLorebookIds as string[]) : [],
       excludedLorebookIds: lorebookScopeExclusions.excludedLorebookIds,
       excludedLorebookSourceAgentIds: lorebookScopeExclusions.excludedSourceAgentIds,
+      capabilityLorebookContext: lorebookScopeExclusions.capabilityProvider,
       chatEmbedding: null,
       entryStateOverrides:
         (chatMeta.entryStateOverrides ?? chatMeta.lorebookEntryStateOverrides) &&

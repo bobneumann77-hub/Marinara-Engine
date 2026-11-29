@@ -10,6 +10,7 @@ import {
   type AnyTurnGameEngine,
   type CapabilityRuntimeHost,
   type CapabilityRuntimeLogArgument,
+  type CapabilityLorebookProviderFn,
   type InstalledCapabilityPackage,
   parseAgentSettingsRecord,
   type PackagedAchievementDefinition,
@@ -67,6 +68,7 @@ import {
 } from "./capability-prompt-context.service.js";
 import {
   registerCapabilityLorebookClaims,
+  registerCapabilityLorebookProvider,
   type CapabilityLorebookClaimResolver,
 } from "./capability-lorebook-claims.service.js";
 import { registerCapabilityTool, type CapabilityToolRegistration } from "./capability-tool-registry.service.js";
@@ -104,6 +106,7 @@ type CapabilityActivationContext = {
       options?: CapabilityPromptContextOptions,
     ): Cleanup;
     registerLorebookClaims(resolver: CapabilityLorebookClaimResolver): Cleanup;
+    registerLorebookProvider(handler: CapabilityLorebookProviderFn): Cleanup;
     /** Offer the model a tool this package handles. Requires the `tools` permission. */
     registerTool(registration: CapabilityToolRegistration): Cleanup;
     /** Contribute badges to the Home achievements panel, shown under this package's own section.
@@ -442,6 +445,23 @@ class CapabilityModuleRuntime {
           },
           // Claims change what the Engine injects, so they ride on the same permission as prompt context.
           // Contract in capability-lorebook-claims.service.ts.
+          registerLorebookProvider: (handler) => {
+            if (!installed.manifest.permissions?.includes("prompt-context")) {
+              throw new Error(
+                `Capability package ${installed.id} must declare the "prompt-context" permission to provide lorebooks`,
+              );
+            }
+            if (!activationLive) {
+              throw new Error(`Capability package ${installed.id} cannot provide lorebooks after its activation ended`);
+            }
+            return trackCleanup(
+              registerCapabilityLorebookProvider({
+                packageId: installed.id,
+                version: installed.manifest.version,
+                handler,
+              }),
+            );
+          },
           registerLorebookClaims: (resolver) => {
             if (!installed.manifest.permissions?.includes("prompt-context")) {
               throw new Error(

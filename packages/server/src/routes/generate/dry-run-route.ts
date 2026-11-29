@@ -1683,6 +1683,8 @@ export async function registerDryRunRoute(app: FastifyInstance) {
               forcedEntryIds: ownerSpatialLorebookEntryIds,
               excludedLorebookIds: lorebookScopeExclusions.excludedLorebookIds,
               excludedSourceAgentIds: lorebookScopeExclusions.excludedSourceAgentIds,
+              capabilityProvider: lorebookScopeExclusions.capabilityProvider,
+              wrapFormat,
               tokenBudget: lorebookTokenBudget,
               chatEmbedding: null,
               entryStateOverrides:
@@ -1941,6 +1943,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
         forcedLorebookEntryIds: ownerSpatialLorebookEntryIds,
         excludedLorebookIds: lorebookScopeExclusions.excludedLorebookIds,
         excludedLorebookSourceAgentIds: lorebookScopeExclusions.excludedSourceAgentIds,
+        capabilityLorebookContext: lorebookScopeExclusions.capabilityProvider,
         chatEmbedding: null,
         entryStateOverrides:
           (chatMeta.entryStateOverrides ?? chatMeta.lorebookEntryStateOverrides) &&
@@ -2131,6 +2134,8 @@ export async function registerDryRunRoute(app: FastifyInstance) {
         activeLorebookIds,
         excludedLorebookIds: lorebookScopeExclusions.excludedLorebookIds,
         excludedSourceAgentIds: lorebookScopeExclusions.excludedSourceAgentIds,
+        capabilityProvider: lorebookScopeExclusions.capabilityProvider,
+        wrapFormat,
         tokenBudget: lorebookTokenBudget,
         chatEmbedding: null,
         entryStateOverrides:

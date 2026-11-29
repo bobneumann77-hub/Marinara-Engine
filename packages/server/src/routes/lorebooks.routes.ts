@@ -1165,11 +1165,18 @@ export async function lorebooksRoutes(app: FastifyInstance) {
         const activationSourcesById = new Map(
           cachedScan.activatedEntries.map((entry) => [entry.id, entry.activationSources]),
         );
+        const providerEntryById = new Map(
+          cachedScan.activatedEntries.flatMap((entry) =>
+            "providerEntry" in entry && entry.providerEntry ? [[entry.id, entry.providerEntry]] : [],
+          ),
+        );
         const activeEntries =
           cachedScan.activatedEntries.length > 0
-            ? await Promise.all(cachedScan.activatedEntries.map((entry) => storage.getEntry(entry.id))).then(
-                (entries) => entries.filter(Boolean),
-              )
+            ? await Promise.all(
+                cachedScan.activatedEntries.map(
+                  async (entry) => (await storage.getEntry(entry.id)) ?? providerEntryById.get(entry.id),
+                ),
+              ).then((entries) => entries.filter(Boolean))
             : [];
 
         return {
@@ -1349,6 +1356,7 @@ export async function lorebooksRoutes(app: FastifyInstance) {
       activeLorebookIds,
       excludedLorebookIds: lorebookScopeExclusions.excludedLorebookIds,
       excludedSourceAgentIds: lorebookScopeExclusions.excludedSourceAgentIds,
+      capabilityProvider: lorebookScopeExclusions.capabilityProvider,
       chatEmbedding,
       semanticEmbeddingsByLorebookId,
       semanticEmbeddingSpaceId,
@@ -1371,11 +1379,14 @@ export async function lorebooksRoutes(app: FastifyInstance) {
 
     // Fetch full entry data for the activated IDs
     const activationSourcesById = new Map(result.activatedEntries.map((entry) => [entry.id, entry.activationSources]));
+    const providerEntryById = new Map(
+      result.activatedEntries.flatMap((entry) => (entry.providerEntry ? [[entry.id, entry.providerEntry]] : [])),
+    );
     const activeEntries =
       result.activatedEntryIds.length > 0
-        ? await Promise.all(result.activatedEntryIds.map((id) => storage.getEntry(id))).then((entries) =>
-            entries.filter(Boolean),
-          )
+        ? await Promise.all(
+            result.activatedEntryIds.map(async (id) => (await storage.getEntry(id)) ?? providerEntryById.get(id)),
+          ).then((entries) => entries.filter(Boolean))
         : [];
 
     return {

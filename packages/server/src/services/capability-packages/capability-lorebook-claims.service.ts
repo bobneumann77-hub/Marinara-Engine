@@ -1,5 +1,14 @@
 import { currentRoomGeneration } from "../multiplayer/generation-policy.js";
 import { logRateLimited } from "../../lib/log-rate-limit.js";
+import { z } from "zod";
+import type {
+  CapabilityLorebookContributionEntry,
+  CapabilityLorebookProviderFn,
+  CapabilityLorebookProviderRequest,
+  CapabilityRuntimeContext,
+} from "@marinara-engine/shared";
+import { logger } from "../../lib/logger.js";
+import { resolveContributorTimeout, withDeadline } from "./capability-prompt-context.service.js";
 // ──────────────────────────────────────────────
 // Capability lorebook claims: a package that injects some lorebooks itself (the Lorebook Manager's retrieval)
 // claims them for a chat, and the Engine's own scanner then skips them, so they aren't injected twice.
@@ -29,6 +38,132 @@ export interface CapabilityLorebookClaims {
 }
 
 const resolversByPackage = new Map<string, { resolve: CapabilityLorebookClaimResolver; packageName: string }>();
+
+export interface CapabilityLorebookProviderRegistration {
+  packageId: string;
+  version: string;
+  handler: CapabilityLorebookProviderFn;
+}
+
+/** Prompt callers supply metadata separately from claim exclusions. */
+export type CapabilityLorebookContext = Pick<
+  CapabilityRuntimeContext,
+  "capabilityContext" | "userId" | "ownerScope"
+> & {
+  userExcludedLorebookIds?: string[];
+};
+
+const providersByPackage = new Map<string, CapabilityLorebookProviderRegistration>();
+
+export function registerCapabilityLorebookProvider(owner: CapabilityLorebookProviderRegistration): () => void {
+  if (typeof owner.handler !== "function") throw new Error("Capability lorebook provider is invalid");
+  const registration = { ...owner };
+  providersByPackage.set(owner.packageId, registration);
+  return () => {
+    if (providersByPackage.get(owner.packageId) === registration) providersByPackage.delete(owner.packageId);
+  };
+}
+
+export function hasCapabilityLorebookProviders(): boolean {
+  return providersByPackage.size > 0;
+}
+
+const contributionSchema = z
+  .object({
+    entryId: z.string().min(1).optional(),
+    id: z.string().min(1).optional(),
+    lorebookId: z.string().min(1),
+    name: z.string().trim().max(200).optional(),
+    content: z.string().optional(),
+    position: z.enum(["before", "after", "depth", "outlet"]).optional(),
+    depth: z.number().int().nonnegative().optional(),
+    role: z.enum(["system", "user", "assistant"]).optional(),
+    outletName: z.string().trim().optional(),
+    order: z.number().int().optional(),
+    groupTag: z.string().nullable().optional(),
+    score: z.number().optional(),
+    source: z.string().optional(),
+  })
+  .refine((entry) => entry.entryId !== undefined || entry.content !== undefined);
+
+/** Active registrations use the same per-chat claims and multiplayer guard as prompt context. */
+export async function collectCapabilityLorebookContributions(
+  request: CapabilityLorebookProviderRequest & CapabilityLorebookContext & { timeoutMs?: number },
+): Promise<{
+  contributions: Array<CapabilityLorebookContributionEntry & { packageId: string }>;
+  failedPackageIds: string[];
+  handledPackageIds: string[];
+  failedLorebookIds: string[];
+  unhandledLorebookIds: string[];
+}> {
+  const contributions: Array<CapabilityLorebookContributionEntry & { packageId: string }> = [];
+  const failedPackageIds: string[] = [];
+  const handledPackageIds: string[] = [];
+  const failedLorebookIds = new Set<string>();
+  const unhandledLorebookIds = new Set<string>();
+  const chatMeta = request.chatMeta ?? {};
+  const claims = request.chatId
+    ? collectCapabilityLorebookClaims({
+        chatId: request.chatId,
+        chatMode:
+          typeof chatMeta.chatMode === "string"
+            ? chatMeta.chatMode
+            : typeof chatMeta.mode === "string"
+              ? chatMeta.mode
+              : "",
+        chatMeta,
+      })
+    : { byPackage: [] };
+  for (const { packageId, lorebookIds } of claims.byPackage) {
+    const provider = providersByPackage.get(packageId);
+    if (!provider) continue;
+    try {
+      const result = await withDeadline(
+        provider.handler(request, {
+          packageId,
+          version: provider.version,
+          capabilityContext: request.capabilityContext,
+          userId: request.userId,
+          ownerScope: request.ownerScope,
+        }),
+        `lorebook provider ${packageId}`,
+        resolveContributorTimeout(request.timeoutMs),
+      );
+      if (!result || !Array.isArray(result.entries)) throw new Error("Lorebook provider entries must be an array");
+      if (
+        result.handledLorebookIds !== undefined &&
+        (!Array.isArray(result.handledLorebookIds) || result.handledLorebookIds.some((id) => typeof id !== "string"))
+      ) {
+        throw new Error("Lorebook provider handledLorebookIds must be an array of ids");
+      }
+      const packageContributions: typeof contributions = [];
+      for (const value of result.entries) {
+        const parsed = contributionSchema.safeParse(value);
+        if (!parsed.success || !lorebookIds.includes(parsed.data.lorebookId)) {
+          logger.warn("[capability] Dropping invalid or unclaimed lorebook contribution from %s", packageId);
+          continue;
+        }
+        packageContributions.push({ ...parsed.data, packageId });
+      }
+      contributions.push(...packageContributions);
+      if (result.handledLorebookIds) {
+        for (const id of lorebookIds) if (!result.handledLorebookIds.includes(id)) unhandledLorebookIds.add(id);
+      }
+      handledPackageIds.push(packageId);
+    } catch (error) {
+      failedPackageIds.push(packageId);
+      for (const id of lorebookIds) failedLorebookIds.add(id);
+      logger.warn(error, "[capability] Lorebook provider failed for %s; using native scan", packageId);
+    }
+  }
+  return {
+    contributions,
+    failedPackageIds,
+    handledPackageIds,
+    failedLorebookIds: [...failedLorebookIds],
+    unhandledLorebookIds: [...unhandledLorebookIds],
+  };
+}
 
 /** Register (or replace) a package's claim resolver. Returns a releaser for deactivation. */
 export function registerCapabilityLorebookClaims(

@@ -4415,6 +4415,8 @@ export async function chatsRoutes(app: FastifyInstance) {
                 forcedEntryIds: forcedLorebookEntryIds,
                 excludedLorebookIds: lorebookScopeExclusions.excludedLorebookIds,
                 excludedSourceAgentIds: lorebookScopeExclusions.excludedSourceAgentIds,
+                capabilityProvider: lorebookScopeExclusions.capabilityProvider,
+                wrapFormat: normalizePromptWrapFormat((preset as Record<string, unknown> | null)?.wrapFormat),
                 tokenBudget: lorebookTokenBudget,
                 entryStateOverrides,
                 entryTimingStates,
@@ -4457,6 +4459,8 @@ export async function chatsRoutes(app: FastifyInstance) {
               forcedEntryIds: forcedLorebookEntryIds,
               excludedLorebookIds: lorebookScopeExclusions.excludedLorebookIds,
               excludedSourceAgentIds: lorebookScopeExclusions.excludedSourceAgentIds,
+              capabilityProvider: lorebookScopeExclusions.capabilityProvider,
+              wrapFormat: normalizePromptWrapFormat((preset as Record<string, unknown> | null)?.wrapFormat),
               tokenBudget: lorebookTokenBudget,
               entryStateOverrides,
               entryTimingStates,
@@ -4543,6 +4547,7 @@ export async function chatsRoutes(app: FastifyInstance) {
             forcedLorebookEntryIds,
             excludedLorebookIds: lorebookScopeExclusions.excludedLorebookIds,
             excludedLorebookSourceAgentIds: lorebookScopeExclusions.excludedSourceAgentIds,
+            capabilityLorebookContext: lorebookScopeExclusions.capabilityProvider,
             entryStateOverrides:
               (chatMeta.entryStateOverrides ?? chatMeta.lorebookEntryStateOverrides) &&
               typeof (chatMeta.entryStateOverrides ?? chatMeta.lorebookEntryStateOverrides) === "object"
