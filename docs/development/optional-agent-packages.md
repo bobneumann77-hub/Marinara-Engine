@@ -120,6 +120,7 @@ this page. Package builds declare matching structural types instead of importing
 | `components.LorebookPickerField`, `components.LorebookListField`, `components.LorebookPickerWindow` | From capability API 1.838, the Engine's shared single- and multi-lorebook searchable pickers (with folder `"Add all"` and saved lorebook sets support).                                                                                                                                                                                                                                                                                                                            |
 | `components.PickerField`, `components.PickerListField`, `components.PickerListWindow`               | From capability API 1.838, the generic searchable pickers underneath `LorebookPickerField` / `LorebookListField` for any foldered or custom list of items.                                                                                                                                                                                                                                                                                                                         |
 | `components.FloatingWindow`                                                                         | From capability API 1.838, the Engine's shared floating window (`id`, `title`, `closeLabel`, `getDefaultLayout`, `children`), with move, resize, pin, lock, minimize bubble, and pop-out support.                                                                                                                                                                                                                                                                                  |
+| `components.HelpTooltip`                                                                            | From capability API 1.841, the Engine's `?` help icon (`text`, optional `label`, `ariaLabel`, `side`, `wide`, `icon`). Hover or tap shows the help; only one is open at a time.                                                                                                                                                                                                                                                                                                    |
 | `data.emojiCatalog`                                                                                 | The `lib/emoji-catalog.generated.ts` module.                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `api`                                                                                               | The `lib/api-client.ts` module (`api`, `ApiError`, `getApiErrorMessage`, ...).                                                                                                                                                                                                                                                                                                                                                                                                     |
 
@@ -1888,6 +1889,12 @@ providers that cache on their own (OpenAI, Gemini, xAI, DeepSeek) and Claude (Su
 connection's cache time applies.
 
 Older Engines ignore the option, so a package can always pass it. Declare 1.815 when the package relies on it.
+
+### Capability API 1.841: help icon
+
+`__MARINARA_HOST__.components.HelpTooltip` is the Engine's shared `?` help icon: pass `text` (and optionally
+`label`, `ariaLabel`, `side`, `wide`, or `icon: "info"`). It shows on hover or tap, and opening one closes any other.
+Feature-detect it; no permission is required.
 
 ### Capability API 1.840: runtime lorebook placement and grouping
 

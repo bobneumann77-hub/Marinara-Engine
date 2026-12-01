@@ -1664,7 +1664,9 @@ const capabilityPackageManifestBaseSchema = z
 //        others feature-detect, so a package declares 1.839 only when it cannot work without them.
 // 1.840: registerLorebookProvider places claimed lore through native Before/After/Depth/Outlet buckets,
 //        with post-macro groupTag wrappers and failed-provider native fallback. Requires prompt-context.
-export const supportedCapabilityApi = Object.freeze({ major: 1, minor: 840 } as const);
+// 1.841: `__MARINARA_HOST__.components.HelpTooltip`, the shared `?` help icon (hover or tap; one open at a time).
+//        Soft seam: feature-detect it. No permission.
+export const supportedCapabilityApi = Object.freeze({ major: 1, minor: 841 } as const);
 
 const capabilityApiVersionSchema = z
   .object({

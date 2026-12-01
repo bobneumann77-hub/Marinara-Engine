@@ -218,7 +218,7 @@ try {
   releaseClaim();
 
   // 1.840 providers use Engine placement, not a second prompt-context block.
-  assert.deepEqual(supportedCapabilityApi, { major: 1, minor: 840 });
+  assert.ok(supportedCapabilityApi.major === 1 && supportedCapabilityApi.minor >= 840);
   const chatId = "placement-chat";
   const meta = { mode: "roleplay", excludedLorebookIds: [] as string[] };
   const releasePlacementClaim = registerCapabilityLorebookClaims("placement", (request) =>
